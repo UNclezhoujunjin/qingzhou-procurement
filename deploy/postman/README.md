@@ -4,7 +4,7 @@
 
 ## 先准备
 
-- 本机 Postman 桌面版；baseUrl 默认 https://www.example.com，不加末尾 /api。也可改成实际运行的本机测试站点。
+- 本机 Postman 桌面版；baseUrl 默认 http://127.0.0.1:5173，不加末尾 /api。可改成实际运行的测试站点。
 - 当前前五项更新尚未确认上传，新版 browse、drafts、close 等接口应在对应版本部署后测试。
 - 在网站成员管理创建员工、主管、采购、仓管测试账号。员工与主管部门要一致。生产环境没有默认 employee/buyer 等演示账号。
 - 填写环境 username、password，密码只在自己电脑保存，不要导出含密码的环境分享出去。

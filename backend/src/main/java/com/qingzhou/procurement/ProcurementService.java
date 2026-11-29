@@ -46,6 +46,7 @@ class ProcurementService {
         if(!Set.of("PURCHASE","RESTOCK").contains(requestType))throw new BusinessError(400,"申请类型无效");
         String fingerprint=items.toString()+":"+input.reason()+":"+input.approverId();
         if(requestType.equals("RESTOCK"))fingerprint+=":RESTOCK";
+        if(input.budget()!=null)fingerprint+=":BUDGET:"+input.budget().stripTrailingZeros().toPlainString();
         String existing=claim(a,"CREATE_REQUEST",key,fingerprint,id);
         if(existing!=null) return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",existing));
         long approver=routing.validate(a,input.approverId());
@@ -54,6 +55,7 @@ class ProcurementService {
         db.update("INSERT INTO purchase_request(id,number,applicant_id,product_id,quantity,unit_price,reason,approver_id,status,request_type) VALUES (?,?,?,?,?,?,?,?,'PENDING',?)",
             id,number("PR",id),a.id(),first.productId(),first.quantity(),p.get("price"),input.reason().strip(),approver,requestType);
         lines.snapshot(id,items);
+        checkBudget(id,input.budget());
         audit(a,"提交采购申请",number("PR",id),"共 "+items.size()+" 项商品；"+input.reason());
         routing.notify(a,id,number("PR",id),approver);
         return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",id));
@@ -183,10 +185,17 @@ class ProcurementService {
         db.update("UPDATE purchase_request SET product_id=?,quantity=?,unit_price=?,reason=?,approver_id=?,status='PENDING',lifecycle_state='ACTIVE',reviewer_id=NULL,review_note=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             first.productId(),first.quantity(),product.get("price"),r.reason().strip(),approver,id);
         lines.snapshot(id,items);
+        checkBudget(id,r.budget());
         audit(a,old.get("status").equals("REJECTED")?"修改并重新提交":"修改采购申请",old.get("number").toString(),
             "原商品 #"+old.get("product_id")+" × "+old.get("quantity")+"；调整为 "+items.size()+" 项商品");
         routing.notify(a,id,old.get("number").toString(),approver);
         return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",id));
+    }
+
+    private void checkBudget(String id,BigDecimal budget){
+        if(budget==null)return;
+        BigDecimal amount=db.queryForObject("SELECT SUM(quantity*unit_price) FROM request_line WHERE request_id=?",BigDecimal.class,id);
+        if(amount!=null&&amount.compareTo(budget)>0)throw new BusinessError(400,"当前商品单价及数量超出补货预算，请重新核对计划");
     }
 
     @Transactional

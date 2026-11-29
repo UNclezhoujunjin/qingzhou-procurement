@@ -24,7 +24,9 @@ class ApiController {
     record RequestLineInput(@Positive long productId,@Min(1) @Max(100000) int quantity) {}
     record RequestInput(Long productId,Integer quantity,@NotBlank @Size(max=500) String reason,
         @Size(max=100) List<@NotNull @Valid RequestLineInput> lines,@NotNull @Positive Long approverId,
-        @Pattern(regexp="PURCHASE|RESTOCK") String requestType) {
+        @Pattern(regexp="PURCHASE|RESTOCK") String requestType,
+        @DecimalMin("0.01") @DecimalMax("100000000") @Digits(integer=9,fraction=2) BigDecimal budget) {
+        RequestInput(Long productId,Integer quantity,String reason,List<RequestLineInput> lines,Long approverId,String requestType){this(productId,quantity,reason,lines,approverId,requestType,null);}
         RequestInput(Long productId,Integer quantity,String reason,List<RequestLineInput> lines,Long approverId){this(productId,quantity,reason,lines,approverId,null);}
         RequestInput(Long productId,Integer quantity,String reason,List<RequestLineInput> lines){this(productId,quantity,reason,lines,1L);}
         RequestInput(long productId,int quantity,String reason){this(productId,quantity,reason,null,1L);}

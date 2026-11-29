@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -18,7 +20,11 @@ class InventoryAgentController {
         输出一个 JSON 对象，形如 {"actions":[{"tool":"inspect","query":"办公纸"}]}。
         可选工具：
         inspect：查询指定商品库存、在途数量和补货建议。query 填商品名称或 SKU，去掉问句和量词。
+        如果用户只说“查询某商品”或“查看某商品”，即使没有明确说库存，也默认使用 inspect。
+        同名商品由后端返回候选列表，不需要你判断是否唯一；只提商品名称或 SKU 时也可以使用 inspect。
+        示例：“查询文件夹”输出 {"actions":[{"tool":"inspect","query":"文件夹"}]}。
         shortages：查看当前低库存商品。query 留空。
+        plan：制定多商品预算补货计划。query 留空；预算由后端从用户问题读取。
         tasks：查看当前用户待办。query 可为 approval、purchase、receipt，或留空查看全部。
         guide：回答轻舟是做什么的、功能入口或业务规则。query 只能填 overview、approval、restock、orders、drafts、inventory、roles。
         问“去哪审批”用 guide/approval；问“我有哪些待审批”用 tasks/approval；两者都问时同时调用。
@@ -33,36 +39,51 @@ class InventoryAgentController {
     private final InventoryAssistantController inventory;
     private final WorkQueueController queue;
     private final ObjectMapper json;
+    private final AgentMetrics metrics;
 
+    @org.springframework.beans.factory.annotation.Autowired
     InventoryAgentController(Accounts accounts,Writes writes,InventoryAssistant assistant,
-        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json){
+        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json,AgentMetrics metrics){
         this.accounts=accounts;
         this.writes=writes;
         this.assistant=assistant;
         this.inventory=inventory;
         this.queue=queue;
         this.json=json;
+        this.metrics=metrics;
+    }
+    InventoryAgentController(Accounts accounts,Writes writes,InventoryAssistant assistant,
+        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json){
+        this(accounts,writes,assistant,inventory,queue,json,new AgentMetrics());
     }
 
     record Input(@NotBlank @Size(max=300) String question,@Positive Long productId,
-        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|shortages|tasks|guide") String tool){}
+        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|shortages|tasks|guide|plan") String tool){}
     record Action(String tool,String query){}
 
     @PostMapping
     Map<String,Object> ask(Authentication auth,@Valid @RequestBody Input input){
         var actor=accounts.current(auth);
+        long started=System.nanoTime(),modelMs=0;
         List<Action> actions;
         String status;
+        String mode="direct",modelStatus="not_called";
         if(input.tool()!=null){
             actions=List.of(new Action(input.tool(),""));
             status="direct";
+        }else if(input.question().contains("补货")&&(input.question().contains("计划")||input.question().contains("预算"))){
+            actions=List.of(new Action("plan",""));
+            status="direct";
         }else{
+            mode="model";
+            long modelStarted=System.nanoTime();
             var response=assistant.complete(INSTRUCTIONS,Map.of(
                 "question",input.question().strip(),
                 "previousQuestion",Objects.toString(input.previousQuestion(),""),
                 "hasSelectedProduct",input.productId()!=null,
                 "currentRole",actor.role()));
             status=response.status();
+            modelMs=elapsed(modelStarted);
             actions=List.of();
             if(status.equals("ready")){
                 try{
@@ -71,12 +92,22 @@ class InventoryAgentController {
                     status="invalid_reply";
                 }
             }
+            modelStatus=status;
+            if(!status.equals("ready")){
+                actions=fallback(input.question());
+                if(!actions.isEmpty())status="fallback";
+            }else if(actions.isEmpty()){
+                actions=exactCatalogFallback(input.question());
+                if(!actions.isEmpty())status="fallback";
+            }
         }
         var results=new ArrayList<Map<String,Object>>();
+        try{
         for(var action:actions){
             switch(action.tool()){
                 case "inspect" -> results.add(inspect(actor,input.productId(),action.query()));
                 case "guide" -> results.add(guide(actor,action.query()));
+                case "plan" -> results.add(plan(actor,input.question()));
                 case "shortages" -> results.add(Map.of("tool","shortages","products",writes.db.queryForList("""
                     SELECT id,name,sku,stock,min_stock,unit FROM product
                     WHERE enabled=TRUE AND stock<min_stock
@@ -91,7 +122,41 @@ class InventoryAgentController {
                 default -> throw new IllegalStateException("Unrecognized agent tool");
             }
         }
-        return Map.of("status",status,"results",results);
+        return Map.of("status",status,"results",results,"modelStatus",modelStatus);
+        }catch(RuntimeException e){
+            status="execution_error";
+            throw e;
+        }finally{
+            metrics.record(mode,modelStatus,status,elapsed(started),modelMs);
+        }
+    }
+
+    private static long elapsed(long start){return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);}
+
+    @GetMapping("/metrics")
+    Map<String,Object> metrics(Authentication auth){
+        accounts.current(auth).require("ADMIN");
+        return metrics.summary();
+    }
+
+    private List<Action> fallback(String question){
+        String q=question.strip().replaceAll("[？?。！!]", "");
+        if(Set.of("查看低库存商品","列出低库存商品","有哪些低库存商品","哪些商品低于安全库存").contains(q))
+            return List.of(new Action("shortages",""));
+        if(Set.of("查看我的待办","我有哪些待办","看看我当前有哪些待办").contains(q))
+            return List.of(new Action("tasks",""));
+        return List.of();
+    }
+
+    private List<Action> exactCatalogFallback(String question){
+        String q=question.strip().replaceAll("[？?。！!]+$", "").strip();
+        var match=java.util.regex.Pattern.compile("^(?:查询|查看|查找)\\s*(.{1,80})$").matcher(q);
+        if(!match.matches())return List.of();
+        String term=match.group(1).strip();
+        if(term.isEmpty())return List.of();
+        String exact=term.toLowerCase(Locale.ROOT);
+        Integer count=writes.db.queryForObject("SELECT COUNT(*) FROM product WHERE LOWER(name)=? OR LOWER(sku)=?",Integer.class,exact,exact);
+        return count!=null&&count>0?List.of(new Action("inspect",term)):List.of();
     }
 
     private List<Action> parse(String content) throws JsonProcessingException {
@@ -104,12 +169,47 @@ class InventoryAgentController {
             var queryNode=node.path("query");
             if(!queryNode.isMissingNode()&&!queryNode.isTextual())continue;
             String query=queryNode.asText().strip();
-            if(Set.of("inspect","shortages","tasks","guide").contains(tool)&&query.length()<=80)
+            if(Set.of("inspect","shortages","tasks","guide","plan").contains(tool)&&query.length()<=80)
                 actions.add(new Action(tool,query));
             if(actions.size()==3)break;
         }
         if(!nodes.isEmpty()&&actions.isEmpty())throw new IllegalArgumentException("No valid agent actions");
         return List.copyOf(actions);
+    }
+
+    private static final java.util.regex.Pattern BUDGET=java.util.regex.Pattern.compile("(?:预算(?:控制|限制)?(?:在|为|不超过|上限(?:为)?)?\\s*[：:]?\\s*[¥￥]?\\s*|[¥￥]\\s*)([0-9]+(?:[,，][0-9]{3})*(?:\\.[0-9]{1,2})?)(?:\\s*元|(?=\\s*(?:以内|以下|$|[。！？；])))");
+
+    private Map<String,Object> plan(Account actor,String question){
+        var match=BUDGET.matcher(question);
+        if(!match.find())return Map.of("tool","plan","message","请明确预算，例如：本周补货计划，预算 5000 元。");
+        BigDecimal budget=new BigDecimal(match.group(1).replace(",","").replace("，",""));
+        if(budget.signum()<=0||budget.compareTo(new BigDecimal("100000000"))>0)
+            return Map.of("tool","plan","message","预算必须大于 0 且不超过 1 亿元。");
+        var candidates=new ArrayList<>(inventory.shortageSnapshots(actor));
+        candidates.sort(Comparator.<InventoryAssistantController.Snapshot>comparingDouble(item->
+            ((Number)item.facts().get("suggested")).doubleValue()/Math.max(1,((Number)item.facts().get("minimum")).doubleValue())).reversed()
+            .thenComparingLong(item->((Number)item.product().get("id")).longValue()));
+        var rows=new ArrayList<Map<String,Object>>();
+        BigDecimal remaining=budget;
+        int included=0;
+        for(var item:candidates){
+            var p=item.product();var f=item.facts();
+            long need=((Number)f.get("suggested")).longValue();
+            if(need==0)continue;
+            var price=new BigDecimal(p.get("price").toString());
+            if(price.signum()<=0)continue;
+            long affordable=remaining.divide(price,0,RoundingMode.DOWN).min(BigDecimal.valueOf(100000)).longValueExact();
+            long quantity=included<100?Math.min(need,affordable):0;
+            if(quantity>0)included++;
+            var cost=price.multiply(BigDecimal.valueOf(quantity));
+            remaining=remaining.subtract(cost);
+            rows.add(Map.ofEntries(Map.entry("productId",p.get("id")),Map.entry("name",p.get("name")),Map.entry("sku",p.get("sku")),
+                Map.entry("unit",p.get("unit")),Map.entry("stock",f.get("stock")),Map.entry("minimum",f.get("minimum")),Map.entry("inbound",f.get("inbound")),
+                Map.entry("pending",f.get("pending")),Map.entry("approved",f.get("approved")),Map.entry("need",need),Map.entry("price",price),
+                Map.entry("quantity",quantity),Map.entry("cost",cost),Map.entry("unfilled",need-quantity)));
+        }
+        return Map.of("tool","plan","budget",budget,"spent",budget.subtract(remaining),"remaining",remaining,"rows",rows,
+            "scope",actor.is("EMPLOYEE","MANAGER")?"待到货及待办仅统计当前账号可见范围。":"待到货及待办按当前业务权限统计。");
     }
 
     private Map<String,Object> guide(Account actor,String topic){

@@ -9,8 +9,6 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /actuator/health
-    domains:
-      - erp.example.com
     envVars:
       - key: SPRING_PROFILES_ACTIVE
         value: cloud
