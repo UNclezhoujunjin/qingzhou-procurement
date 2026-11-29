@@ -19,7 +19,7 @@ for (var node : nodes) {
     var queryNode = node.path("query");
     if (!queryNode.isMissingNode() && !queryNode.isTextual()) continue;
     String query = queryNode.asText().strip();
-    if (Set.of("inspect", "shortages", "tasks", "guide").contains(tool)
+    if (Set.of("inspect", "shortages", "tasks", "guide", "plan").contains(tool)
             && query.length() <= 80) {
         actions.add(new Action(tool, query));
     }
@@ -29,8 +29,10 @@ for (var node : nodes) {
 
 模型不可用时，低库存、待办和使用指南的快捷查询仍由后端直接处理。
 
+预算补货计划在服务端按当前库存、可见在途订单、商品单价和用户预算计算，支持多商品申请草稿。审批负责人和提交动作由用户确认，提交时按最新价格校验预算。
+
 ## 验证与部署
 
 - 业务应用部署在阿里云 Ubuntu 服务器上，Nginx 提供 HTTPS，systemd 管理 Java 服务。数据库配置了每日备份，并用临时数据库验证过恢复。
-- 2026 年 11 月 11 日，在本地使用 DeepSeek Flash 和合成数据运行智能体评测。单商品补货、低库存、个人待办和商品重名四个用例全部通过，单条耗时约 0.79–1.37 秒。
-- 上述评测是本地固定场景的单轮结果。线上运行指标尚未采集。
+- 2026-11-29 使用 DeepSeek Flash 和合成数据进行两轮 32 条评测。首轮 31/32，发现简短同名商品查询返回空计划；改进提示词和精确名称降级后复测 32/32，平均 874.3 ms、P95 1418 ms。
+- 另有 8 类模拟故障及权限、预算和空计划回归验证。管理员可查看智能体最近 500 次请求的成功率、降级比例和响应延迟。上述评测是固定场景的本地数据，线上长期指标尚未采集。

@@ -9,6 +9,14 @@ data/
 !.env.cloud.example
 *.pem
 *.key
+*.pfx
+*.p12
+*.jks
+*.dump
+*.mv.db
+*.zip
+*.jar
+*.sha256
 .idea/
 .DS_Store
 .cache/
@@ -16,3 +24,9 @@ backups/
 *.tsbuildinfo
 .codex/
 .agents/
+docs/*.png
+release/
+# Local historical iteration notes
+docs/*-2026-11-02.md
+docs/*-2026-11-05.md
+docs/*-2026-11-06.md

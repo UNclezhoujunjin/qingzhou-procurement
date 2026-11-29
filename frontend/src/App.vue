@@ -12,13 +12,16 @@ import PersonalCenter from './components/PersonalCenter.vue'
 import NotificationCenter from './components/NotificationCenter.vue'
 import StockTools from './components/StockTools.vue'
 import BackupCenter from './components/BackupCenter.vue'
+import AgentMetricsPanel from './components/AgentMetricsPanel.vue'
 import RequestLinesTable from './components/RequestLinesTable.vue'
 import GuestPreview from './components/GuestPreview.vue'
 import SiteFiling from './components/SiteFiling.vue'
 import ProductImport from './components/ProductImport.vue'
 import DraftList,{type Draft} from './components/DraftList.vue'
 
-const guestPreview=ref(false)
+const guestPreview=ref(location.hash==='#demo')
+function openGuest(){location.hash='demo';guestPreview.value=true;password.value='';showPassword.value=false}
+function closeGuest(){location.hash='login';guestPreview.value=false;if(!ready.value)void initializeSession()}
 const account=ref<Account|null>(null), ready=ref(false), busy=ref(false), loading=ref(false), mobileMenu=ref(false)
 const layoutMedia=window.matchMedia('(max-width:900px)'), narrow=ref(layoutMedia.matches)
 function layoutChanged(event:MediaQueryListEvent) {narrow.value=event.matches;mobileMenu.value=false}
@@ -50,7 +53,7 @@ const resetMember=ref<User|null>(null),resetPassword=ref(''),resetConfirm=ref(''
 const draftId=ref(''),draftVersion=ref(0),transitionReason=ref(''),modalSnapshot=ref(''),uncertain=ref(false),conflict=ref(false),pendingKey=ref('')
 const modal=ref(''), selectedRequest=ref<PurchaseRequest|null>(null), selectedOrder=ref<Order|null>(null), decision=ref('APPROVED'), reviewNote=ref('')
 const approvers=ref<{id:number;display_name:string;username:string;department:string;role:string}[]>([]),approvalMessage=ref('')
-const requestForm=ref<{lines:RequestItemInput[];reason:string;approverId:number|null;requestType?:PurchaseRequest['request_type']}>({lines:[{productId:1,quantity:1}],reason:'',approverId:null})
+const requestForm=ref<{lines:RequestItemInput[];reason:string;approverId:number|null;requestType?:PurchaseRequest['request_type'];budget?:number}>({lines:[{productId:1,quantity:1}],reason:'',approverId:null})
 const fulfillmentForm=ref<FulfillmentForm>({lines:[],reason:''})
 const unreadNotifications=ref(0)
 let notificationTimer:ReturnType<typeof setInterval>|undefined
@@ -262,6 +265,18 @@ async function fillAssistantDraft(product:Product,reason:string){
  if(reason.trim())requestForm.value.reason=reason.trim()
  modalSnapshot.value=formSnapshot()
 }
+async function fillAgentPlan(lines:RequestItemInput[],budget:number){
+ if(!canRequestStock()||!lines.length)return
+ await openModal('request')
+ if(modal.value!=='request')return
+ if(lines.some(line=>!pickerProducts.value.some(p=>p.id===line.productId&&p.enabled))){
+  formError.value='计划内商品已停用或不存在，请重新生成计划。';requestForm.value.lines=[];return
+ }
+ requestForm.value={lines,reason:'本周库存补货计划 · 预算 '+money(budget),approverId:null,requestType:'RESTOCK',budget}
+ restockRequest.value=true
+ restockHint.value='AI 补货计划 · 预算 '+money(budget)+'。提交时服务器按最新商品价格验证预算。'
+ modalSnapshot.value=formSnapshot()
+}
 function formSnapshot(){return JSON.stringify(modal.value==='reassign'?{id:reassignId.value,reason:transitionReason.value}:modal.value==='removeMember'?{username:removalUsername.value,reason:removalReason.value}:modal.value==='resetMember'?{password:resetPassword.value,confirm:resetConfirm.value}:modal.value==='request'?requestForm.value:modal.value==='product'?productForm.value:modal.value==='supplier'?supplierForm.value:modal.value==='user'?userForm.value:modal.value==='issue'?issueForm.value:['receive','purchaseReturn'].includes(modal.value)?fulfillmentForm.value:['withdraw','closeOrder'].includes(modal.value)?transitionReason.value:modal.value==='review'?{decision:decision.value,note:reviewNote.value}:null)}
 function dirty(){return !!modal.value&&formSnapshot()!==modalSnapshot.value}
 function beforeLeave(e:BeforeUnloadEvent){if(dirty()||uncertain.value){e.preventDefault();e.returnValue=''}}
@@ -406,7 +421,7 @@ async function exportCsv() {
  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'}));const a=document.createElement('a');a.href=url;a.download=`轻舟-${currentNav.value.name}-${new Date().toISOString().slice(0,10)}.csv`;a.click();URL.revokeObjectURL(url);notify('已导出当前筛选结果')
 }
 function expired(event:Event) {resetPassword.value='';resetConfirm.value='';account.value=null;modal.value='';notify(event instanceof CustomEvent&&event.detail?event.detail:'登录已过期，请重新登录',true)}
-function hashChange() {const id=location.hash.slice(1);if(nav.value.some(i=>i.id===id)&&id!==page.value)navigate(id)}
+function hashChange() {const id=location.hash.slice(1);if(id==='demo'){guestPreview.value=true;return}if(guestPreview.value){guestPreview.value=false;if(!ready.value)void initializeSession()}if(nav.value.some(i=>i.id===id)&&id!==page.value)navigate(id)}
 function keydown(e:KeyboardEvent) {
  if(e.key==='Escape'&&mobileMenu.value){mobileMenu.value=false;document.querySelector<HTMLElement>('[aria-label="展开导航"]')?.focus()}
  if(!modal.value)return
@@ -418,17 +433,20 @@ function keydown(e:KeyboardEvent) {
   if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
  }
 }
-onMounted(async()=>{
+async function initializeSession(){
+ try {await csrf();demoMode.value=(await api<{demo:boolean}>('/auth/config')).demo;if(demoMode.value)demo('admin');const res=await fetch('/api/auth/me',{signal:AbortSignal.timeout(15000)});if(res.ok){account.value=await res.json();if(!nav.value.some(n=>n.id===page.value))navigate(account.value?.mustChangePassword?'profile':'overview');await refresh()}}catch{loginError.value='无法连接服务，请先启动后端'}finally{ready.value=true}
+}
+onMounted(()=>{
  notificationTimer=setInterval(()=>void refreshNotifications(),30000)
  layoutMedia.addEventListener('change',layoutChanged)
  window.addEventListener('beforeunload',beforeLeave);window.addEventListener('session-expired',expired);window.addEventListener('hashchange',hashChange);window.addEventListener('keydown',keydown)
- try {await csrf();demoMode.value=(await api<{demo:boolean}>('/auth/config')).demo;if(demoMode.value)demo('admin');const res=await fetch('/api/auth/me',{signal:AbortSignal.timeout(15000)});if(res.ok){account.value=await res.json();if(!nav.value.some(n=>n.id===page.value))navigate(account.value?.mustChangePassword?'profile':'overview');await refresh()}}catch{loginError.value='无法连接服务，请先启动后端'}finally{ready.value=true}
+ if(!guestPreview.value)void initializeSession()
 })
 onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layoutMedia.removeEventListener('change',layoutChanged);window.removeEventListener('beforeunload',beforeLeave);window.removeEventListener('session-expired',expired);window.removeEventListener('hashchange',hashChange);window.removeEventListener('keydown',keydown);clearTimeout(toastTimer)})
 </script>
 
 <template>
- <GuestPreview v-if="guestPreview" @close="guestPreview=false"/>
+ <GuestPreview v-if="guestPreview" @close="closeGuest"/>
  <div v-else-if="!ready" class="boot"><LoaderCircle class="spin"/> 正在连接轻舟工作空间…</div>
  <div v-else-if="!account" class="login-page">
   <section class="login-story">
@@ -438,8 +456,8 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
    <div class="story-bottom"><span>轻舟 · 企业采购与库存协同</span><span>让协作自然发生</span></div>
   </section>
   <main class="login-main"><div class="login-card"><span class="mini-label">轻舟采购协同</span><h2>登录工作空间</h2><p class="muted">使用团队管理员分配的账号登录。</p>
+   <section class="login-preview featured-preview"><div><strong>先体验轻舟产品</strong><p>无需账号，查看工作台、采购审批、库存预警与 AI 智能体。</p></div><button class="btn primary" :disabled="busy" @click="openGuest">立即体验产品<ArrowRight :size="16"/></button></section>
    <form @submit.prevent="login"><label>账号<input v-model="username" name="username" autocomplete="username" required placeholder="请输入账号"/></label><label>密码<div class="password-field"><input v-model="password" :type="showPassword?'text':'password'" name="password" autocomplete="current-password" required placeholder="请输入密码"/><button type="button" :aria-label="showPassword?'隐藏密码':'显示密码'" @click="showPassword=!showPassword"><EyeOff v-if="showPassword" :size="18"/><Eye v-else :size="18"/></button></div></label><p v-if="loginError" class="form-error" role="alert">{{loginError}}</p><button class="btn primary login-submit" :disabled="busy"><LoaderCircle v-if="busy" class="spin" :size="17"/>登录工作空间<ArrowRight v-if="!busy" :size="17"/></button></form>
-   <section class="login-preview"><div><strong>第一次了解轻舟？</strong><p>用示例数据体验采购、审批与入库。</p></div><button class="btn" :disabled="busy" @click="password='';showPassword=false;guestPreview=true">免登录体验<ArrowRight :size="16"/></button></section>
    <div v-if="demoMode" class="demo-accounts"><span>本地演示 · 选择角色体验</span><div><button v-for="(name,key) in {admin:'管理员',employee:'员工',manager:'主管',buyer:'采购',warehouse:'仓管'}" :key="key" :class="{selected:username===key}" @click="demo(String(key))">{{name}}</button></div><small>演示密码：Qingzhou@2026</small></div>
   </div><SiteFiling/></main>
  </div>
@@ -481,7 +499,7 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
      <section class="panel spending-panel"><div class="panel-title"><div><h2>采购投入分布</h2><p>按商品分类汇总有效采购申请金额</p></div><span class="subtle-tag">{{categorySpending.length}} 个商品分类</span></div><div class="spending-row" v-for="(c,index) in categorySpending" :key="c.name"><span><i :class="'category-dot dot-'+index"></i>{{c.name}}</span><div class="spending-track"><i :class="'bar-'+index" :style="{width:c.percent+'%'}"></i></div><b class="numeric">{{money(c.amount)}}</b><small>{{c.percent}}%</small></div></section>
     </template>
 
-    <DraftList :key="draftListVersion" v-else-if="page==='drafts'" @open="openDraft"/><ProductImport v-else-if="page==='product-import'"/><PersonalCenter v-else-if="page==='profile'" @signed-out="signedOut" @updated="profileUpdated"/><NotificationCenter v-else-if="page==='notifications'" @navigate="openNotification" @changed="refreshNotifications"/><StockTools ref="stockTools" v-else-if="page==='stock-tools'" :products="products" @changed="refresh(true)"/><BackupCenter v-else-if="page==='backups'"/>
+    <DraftList :key="draftListVersion" v-else-if="page==='drafts'" @open="openDraft"/><ProductImport v-else-if="page==='product-import'"/><PersonalCenter v-else-if="page==='profile'" @signed-out="signedOut" @updated="profileUpdated"/><NotificationCenter v-else-if="page==='notifications'" @navigate="openNotification" @changed="refreshNotifications"/><StockTools ref="stockTools" v-else-if="page==='stock-tools'" :products="products" @changed="refresh(true)"/><template v-else-if="page==='backups'"><AgentMetricsPanel/><BackupCenter/></template>
     <div v-if="['products','inventory','requests','orders'].includes(page)" class="panel" style="padding:12px 18px;margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
  <button class="btn compact" :disabled="pageNumber===1||loading" @click="pageNumber--">上一页</button>
  <span>{{pageNumber}} / {{totalPages}} 页 · 共 {{total}} 条</span>
@@ -511,7 +529,7 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
  <Teleport to="body"><div v-if="modal" class="modal-overlay" @click.self="closeModal"><section class="modal" :class="{'wide-modal':['agent','assistant','detail','receive','purchaseReturn','orderDetail','request'].includes(modal)}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header><div><span class="mini-label">轻舟采购协同</span><h2 id="modal-title">{{modalTitle}}</h2></div><button class="icon-button" :disabled="busy" aria-label="关闭弹窗" @click="closeModal"><X :size="20"/></button></header>
   <div v-if="leavePrompt" class="form-hint leave-warning" role="alert" style="margin:16px 24px"><p>{{uncertain?'提交结果尚未确认，建议先查询提交结果。':'内容尚未保存，离开会丢失未保存的编辑。'}}</p><button class="btn" type="button" @click="leavePrompt=false;pendingNavigation=''">继续编辑</button><button class="btn" type="button" @click="discardEdit">放弃编辑并离开</button></div>
   <div v-if="modal==='help'" class="modal-body help-content"><p>按角色体验一笔完整采购：</p><ol><li><b>员工</b>：在采购申请中创建需求。</li><li><b>主管</b>：审批本部门其他成员提交的申请。</li><li><b>采购</b>：为已通过的申请生成采购订单。</li><li><b>仓管</b>：确认订单收货，商品库存自动增加。</li><li><b>仓管</b>：登记领用出库，在流水中查看库存变化。</li></ol><p>新申请必须指定审批负责人；只有指定人可以审批，不能审批自己提交的申请。退出登录后，可在登录页选择其他演示角色。</p><button class="btn primary" @click="closeModal">知道了</button></div>
-  <InventoryAgent v-else-if="modal==='agent'" :can-draft="canRequestStock()" @draft="fillAssistantDraft" @task="openTask" @busy="busy=$event"/>
+  <InventoryAgent v-else-if="modal==='agent'" :can-draft="canRequestStock()" @draft="fillAssistantDraft" @plan="fillAgentPlan" @task="openTask" @busy="busy=$event"/>
   <InventoryAssistant v-else-if="modal==='assistant'&&assistantProduct" :key="assistantProduct.id" :product="assistantProduct" :can-draft="canRequestStock()" @draft="fillAssistantDraft" @busy="busy=$event"/>
   <div v-else-if="modal==='detail'&&selectedRequest" class="modal-body"><div class="detail-banner"><div><strong>{{selectedRequest.product_name}}</strong><span class="document-number">{{selectedRequest.number}}</span></div><span class="status" :class="selectedRequest.status">{{statusNames[selectedRequest.status]}}</span></div><dl class="detail-grid"><div><dt>申请人</dt><dd>{{selectedRequest.applicant_name}}</dd></div><div><dt>所属部门</dt><dd>{{selectedRequest.department}}</dd></div><div><dt>申请类型</dt><dd>{{requestTypeLabel(selectedRequest.request_type)}}</dd></div><div><dt>当前待办</dt><dd>{{requestNext(selectedRequest)}}</dd></div><div><dt>审批负责人</dt><dd>{{selectedRequest.approver_name||'历史申请未指定负责人'}}<small v-if="selectedRequest.approver_username">（{{selectedRequest.approver_username}}）</small></dd></div><div><dt>商品明细</dt><dd>{{selectedRequest.lines.length}} 项商品</dd></div><div><dt>申请金额</dt><dd class="numeric">{{money(selectedRequest.amount)}}</dd></div><div><dt>提交时间</dt><dd>{{date(selectedRequest.created_at,true)}}</dd></div><div><dt>最近更新</dt><dd>{{date(selectedRequest.updated_at,true)}}</dd></div></dl><div class="table-scroll"><table><thead><tr><th>商品</th><th>数量</th><th>单价</th><th>金额</th></tr></thead><tbody><tr v-for="line in selectedRequest.lines" :key="line.id"><td>{{line.product_name}}</td><td>{{line.quantity}} {{line.unit}}</td><td>{{money(line.unit_price)}}</td><td>{{money(line.amount)}}</td></tr></tbody></table></div><div class="detail-reason"><span>采购用途</span><p>{{selectedRequest.reason}}</p></div><div v-if="selectedRequest.review_note" class="detail-reason"><span>审批意见</span><p>{{selectedRequest.review_note}}</p></div><RelatedOrders v-if="['ORDERED','RECEIVED','CLOSED'].includes(selectedRequest.status)" :key="selectedRequest.id" :request-id="selectedRequest.id" :statuses="statusNames" :can-open="has('BUYER','WAREHOUSE','ADMIN')" @open="openLinkedOrder"/><footer class="modal-footer"><button class="btn" @click="closeModal">关闭详情</button><button v-if="selectedRequest.status==='APPROVED'&&has('BUYER','ADMIN')" class="btn primary" :disabled="busy" @click="createOrder(selectedRequest)">生成采购订单</button><button v-if="selectedRequest.applicant_id===account?.id&&['PENDING','REJECTED'].includes(selectedRequest.status)" class="btn primary" @click="openModal('request',selectedRequest)">{{selectedRequest.status==='REJECTED'?'修改并重新提交':'修改申请'}}</button><button v-if="selectedRequest.status==='PENDING'&&selectedRequest.applicant_id===account?.id" class="btn" @click="openModal('withdraw',selectedRequest)">撤回申请</button><button v-if="has('ADMIN')&&selectedRequest.status==='PENDING'" class="btn" @click="openModal('reassign',selectedRequest)">改派审批</button><button v-if="canReview(selectedRequest)" class="btn primary" @click="openModal('review',selectedRequest)">处理审批<ArrowRight :size="16"/></button></footer></div>
   <div v-else-if="modal==='orderDetail'&&selectedOrder" class="modal-body"><FulfillmentEditor :key="selectedOrder.id" v-model="fulfillmentForm" :order="selectedOrder" readonly/><footer class="modal-footer"><button v-if="selectedOrder.request_id" class="btn" @click="openSourceRequest(selectedOrder.request_id)">查看原申请</button><button class="btn" @click="closeModal">关闭详情</button></footer></div><form v-else class="modal-body" @submit.prevent="submit"><fieldset :disabled="busy||uncertain||leavePrompt" style="border:0;padding:0;margin:0;min-width:0">

@@ -1,7 +1,10 @@
+<script setup lang="ts">
+const filing = import.meta.env.VITE_SITE_ICP_NUMBER?.trim()
+</script>
 <template>
  <div class="site-filing">
   <span>个人编程实践 · 采购与库存模拟项目</span>
-  <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">示例备案号（部署时替换）</a>
+  <a v-if="filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{filing}}</a>
  </div>
 </template>
 

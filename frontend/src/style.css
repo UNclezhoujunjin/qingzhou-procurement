@@ -20,6 +20,8 @@ td{white-space:nowrap}.table-link{max-width:260px;white-space:normal}.reference-
 .login-card .login-preview{border-top:1px solid #e3eaf5;margin-top:24px;padding-top:20px;display:grid;gap:12px;color:#243f62}
 .login-preview p{margin:4px 0 0;font-size:13px;color:#526986}
 .login-preview .btn{justify-content:space-between;background:#eef4ff;color:#244aa0;border-color:#dbe7ff}
+.login-card .featured-preview{border:1px solid #dbe7ff;background:#f3f7ff;border-radius:12px;margin:0 0 24px;padding:16px}
+.featured-preview .btn.primary{background:#2f59df;color:white;border-color:#2f59df;min-height:44px;font-weight:700}
 .guest-preview{min-height:100vh;background:linear-gradient(145deg,#edf3ff,#fbfcff 65%);padding:clamp(16px,5vw,60px);color:#192e49}
 .guest-header,.guest-intro,.guest-grid,.guest-steps{max-width:980px;margin-inline:auto}
 .guest-header{display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:700}

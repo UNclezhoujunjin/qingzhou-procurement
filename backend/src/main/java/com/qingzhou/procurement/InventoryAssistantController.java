@@ -33,12 +33,25 @@ class InventoryAssistantController {
 
     record Snapshot(Map<String,Object> product,Map<String,Object> facts){}
 
+    List<Snapshot> shortageSnapshots(Account actor){
+        var products=writes.db.queryForList("""
+            SELECT p.* FROM product p WHERE p.enabled=TRUE AND p.stock<p.min_stock
+            ORDER BY p.id
+            """);
+        browse.addReplenishment(actor,products);
+        return products.stream().map(this::facts).toList();
+    }
+
     Snapshot snapshot(Account actor,long productId){
         var product=writes.one("""
             SELECT p.*,s.name AS supplier_name FROM product p JOIN supplier s ON s.id=p.supplier_id
             WHERE p.id=?
             """,productId);
         browse.addReplenishment(actor,List.of(product));
+        return facts(product);
+    }
+
+    private Snapshot facts(Map<String,Object> product){
         int stock=((Number)product.get("stock")).intValue();
         int minimum=((Number)product.get("min_stock")).intValue();
         long gap=Math.max(0L,(long)minimum-stock);

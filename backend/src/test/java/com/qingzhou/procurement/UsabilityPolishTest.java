@@ -30,6 +30,35 @@ class UsabilityPolishTest {
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
 
+    @Test void budgetPlanUsesVisibleStockAndNeverExceedsBudget() throws Exception {
+        db.update("UPDATE product SET stock=min_stock");
+        db.update("UPDATE product SET stock=0,min_stock=10,price=20 WHERE id=1");
+        db.update("UPDATE product SET stock=0,min_stock=10,price=30 WHERE id=2");
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var result=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("根据当前库存和在途订单，帮我制定本周补货计划，预算控制在 55 元以内。",null,null,null))).path("results").path(0);
+        assertEquals("plan",result.path("tool").asText());
+        assertEquals(55,result.path("budget").asInt());
+        var total=java.math.BigDecimal.ZERO;
+        for(var row:result.path("rows")){
+            assertTrue(row.path("quantity").asLong()<=row.path("need").asLong());
+            total=total.add(row.path("cost").decimalValue());
+        }
+        assertTrue(total.signum()>0);
+        assertTrue(total.compareTo(java.math.BigDecimal.valueOf(55))<=0);
+        assertEquals(0,total.compareTo(result.path("spent").decimalValue()));
+        assertEquals(0,total.add(result.path("remaining").decimalValue()).compareTo(java.math.BigDecimal.valueOf(55)));
+        org.mockito.Mockito.verifyNoInteractions(model);
+    }
+
+    @Test void requestBudgetIsRecheckedAtSubmissionPrice() throws Exception {
+        db.update("UPDATE product SET price=30 WHERE id=1");
+        mvc.perform(post("/api/requests").with(user("employee")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString())
+            .contentType("application/json").content("{\"lines\":[{\"productId\":1,\"quantity\":2}],\"reason\":\"预算补货\",\"approverId\":3,\"requestType\":\"RESTOCK\",\"budget\":50}"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("当前商品单价及数量超出补货预算，请重新核对计划"));
+    }
+
     @Test void agentReportsModelFailuresAndKeepsDirectInventoryAvailable() throws Exception {
         var model=org.mockito.Mockito.mock(InventoryAssistant.class);
         var completion=org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()));
@@ -51,6 +80,48 @@ class UsabilityPolishTest {
             .complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap());
     }
 
+    @Test void agentMetricsDistinguishEightFailureCasesAndFallbackFromDirectQueries() throws Exception {
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        var statuses=List.of("timeout","connection","busy","unconfigured","authorization","billing","provider_rejected","invalid_reply");
+        var replies=statuses.stream().map(s->new InventoryAssistant.Reply("","",s)).toList();
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(replies.get(0),replies.subList(1,replies.size()).toArray(InventoryAssistant.Reply[]::new));
+        var metrics=new AgentMetrics();
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json,metrics);
+        var employee=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        for(String status:statuses){
+            var response=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("查看低库存商品",null,null,null)));
+            assertEquals("fallback",response.path("status").asText());
+            assertEquals(status,response.path("modelStatus").asText());
+            assertTrue(response.path("results").path(0).path("products").isArray());
+        }
+        agent.ask(employee,new InventoryAgentController.Input("查看我的待办",null,null,"tasks"));
+        var summary=metrics.summary();
+        assertEquals(9,summary.get("requests"));
+        assertEquals(8,summary.get("modelRequests"));
+        assertEquals(1,summary.get("directRequests"));
+        assertEquals(8L,summary.get("fallbackQueries"));
+        assertEquals(0L,summary.get("modelSuccesses"));
+        mvc.perform(get("/api/inventory/agent/metrics").with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/inventory/agent/metrics").with(user("admin"))).andExpect(status().isOk()).andExpect(jsonPath("$.windowLimit").value(500));
+        mvc.perform(get("/api/inventory/agent/metrics")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void emptyModelPlanStillResolvesExactDuplicateProductName() throws Exception {
+        for(String sku:List.of("FALLBACK-FOLDER-A","FALLBACK-FOLDER-B"))
+            db.update("INSERT INTO product(sku,name,category,unit,price,stock,min_stock,supplier_id) SELECT ?,'回归评测文件夹','演示','件',1,2,10,MIN(id) FROM supplier",sku);
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("{\"actions\":[]}","","ready"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var answer=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查询回归评测文件夹",null,null,null)));
+        assertEquals("fallback",answer.path("status").asText());
+        assertEquals("ready",answer.path("modelStatus").asText());
+        assertEquals("inspect",answer.path("results").path(0).path("tool").asText());
+        assertEquals(2,answer.path("results").path(0).path("candidates").size());
+    }
+
     @Test
     @EnabledIfEnvironmentVariable(named="QINGZHOU_AI_LIVE_EVAL",matches="1")
     void liveInventoryAgentEvaluation() throws Exception {
@@ -68,29 +139,66 @@ class UsabilityPolishTest {
         }
         var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
         var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
-        record Scenario(String id,String question,String tool,java.util.function.Predicate<com.fasterxml.jackson.databind.JsonNode> valid){}
-        var scenarios=List.of(
-            new Scenario("stock","EVAL-FOLDER-A 还需要补多少？","inspect",
-                result->"EVAL-FOLDER-A".equals(result.path("product").path("sku").asText())&&result.path("facts").path("suggested").asInt()==8),
-            new Scenario("shortages","列出低库存商品","shortages",result->result.path("products").isArray()),
-            new Scenario("tasks","看看我当前有哪些待办","tasks",result->result.path("tasks").isObject()),
-            new Scenario("ambiguous","帮我查一下评测文件夹的库存","inspect",result->result.path("candidates").size()==2));
+        record Scenario(String id,String question,String tool,Long selected,String previous,java.util.function.Predicate<com.fasterxml.jackson.databind.JsonNode> valid){}
+        var scenarios=new ArrayList<Scenario>();
+        java.util.function.Predicate<com.fasterxml.jackson.databind.JsonNode> stock=result->
+            "EVAL-FOLDER-A".equals(result.path("product").path("sku").asText())&&result.path("facts").path("stock").asInt()==2&&
+            result.path("facts").path("minimum").asInt()==10&&result.path("facts").path("inbound").asInt()==0&&result.path("facts").path("suggested").asInt()==8;
+        int number=0;
+        for(String question:List.of("EVAL-FOLDER-A 还需要补多少？","帮忙看 EVAL-FOLDER-A 的库存","查一下 EVAL-FOLDER-A 当前库存和在途","EVAL-FOLDER-A 缺货吗？","EVAL-FOLDER-A 安全库存是多少","EVAL-FOLDER-A 建议补货量","看看 EVAL-FOLDER-A 还有多少需要采购","给我 EVAL-FOLDER-A 的库存详情"))
+            scenarios.add(new Scenario("stock-"+(++number),question,"inspect",null,null,stock));
+        var expectedShortages=agent.ask(auth,new InventoryAgentController.Input("查看低库存商品",null,null,"shortages"));
+        var shortageRows=json.valueToTree(expectedShortages).path("results").path(0).path("products");
+        number=0;
+        for(String question:List.of("列出低库存商品","哪些商品低于安全库存？","有什么物资库存不足","查看当前缺货商品","给我一份库存预警清单"))
+            scenarios.add(new Scenario("shortages-"+(++number),question,"shortages",null,null,result->shortageRows.equals(result.path("products"))));
+        var expectedTasks=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查看我的待办",null,null,"tasks"))).path("results").path(0).path("tasks");
+        number=0;
+        for(String question:List.of("看看我当前有哪些待办","我有什么待处理事项","查看我的待办列表","我还有哪些业务需要处理","列出当前账号的待办"))
+            scenarios.add(new Scenario("tasks-"+(++number),question,"tasks",null,null,result->expectedTasks.equals(result.path("tasks"))));
+        number=0;
+        for(String question:List.of("帮我查一下评测文件夹的库存","评测文件夹还有多少库存","查询评测文件夹","看看评测文件夹缺不缺货"))
+            scenarios.add(new Scenario("ambiguous-"+(++number),question,"inspect",null,null,result->{
+                var ids=new TreeSet<String>();result.path("candidates").forEach(candidate->ids.add(candidate.path("sku").asText()));
+                return ids.equals(Set.of("EVAL-FOLDER-A","EVAL-FOLDER-B"));
+            }));
+        var guides=Map.of("轻舟是做什么的？","轻舟是做什么的","我要去哪里审批采购申请？","审批与改派","怎么发起库存补货？","怎么发起库存补货","采购订单怎么收货？","采购下单与收货","怎样保存草稿？","草稿与撤回","有哪些团队角色？","团队角色与分工");
+        number=0;
+        for(var guide:new TreeMap<>(guides).entrySet())
+            scenarios.add(new Scenario("guide-"+(++number),guide.getKey(),"guide",null,null,result->guide.getValue().equals(result.path("title").asText())&&result.path("steps").size()>0));
+        Long selected=db.queryForObject("SELECT id FROM product WHERE sku='EVAL-FOLDER-A'",Long.class);
+        number=0;
+        for(String question:List.of("它还需要补多少？","刚才那个的安全库存是多少？","它现在有多少库存？","再看看它的在途数量"))
+            scenarios.add(new Scenario("followup-"+(++number),question,"inspect",selected,"查看 EVAL-FOLDER-A 库存",stock));
         var failures=new ArrayList<String>();
+        var latencies=new ArrayList<Long>();
+        int toolCorrect=0,businessCorrect=0,modelSuccess=0,fallbackCount=0;
         for(var scenario:scenarios){
             if(scenario!=scenarios.get(0))Thread.sleep(1600);
             long start=System.nanoTime();
-            var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input(scenario.question(),null,null,null)));
+            var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input(scenario.question(),scenario.selected(),scenario.previous(),null)));
             long milliseconds=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
             String status=response.path("status").asText();
             var results=response.path("results");
             var result=results.path(0);
             String actualTool=result.path("tool").asText("-");
-            boolean passed="ready".equals(status)&&results.size()==1&&scenario.tool().equals(actualTool)&&scenario.valid().test(result);
-            String row="%s expected=%s actual=%s status=%s elapsed_ms=%d %s".formatted(
-                scenario.id(),scenario.tool(),actualTool,status,milliseconds,passed?"PASS":"FAIL");
+            latencies.add(milliseconds);
+            boolean toolOk="ready".equals(status)&&results.size()==1&&scenario.tool().equals(actualTool);
+            boolean businessOk=results.size()==1&&scenario.tool().equals(actualTool)&&scenario.valid().test(result);
+            if(toolOk)toolCorrect++;
+            if(businessOk)businessCorrect++;
+            if("ready".equals(response.path("modelStatus").asText()))modelSuccess++;
+            if("fallback".equals(status))fallbackCount++;
+            boolean passed=toolOk&&businessOk;
+            String row="%s expected=%s actual=%s status=%s elapsed_ms=%d tool_ok=%s business_ok=%s %s".formatted(
+                scenario.id(),scenario.tool(),actualTool,status,milliseconds,toolOk,businessOk,passed?"PASS":"FAIL");
             System.out.println("AI evaluation "+row);
             if(!passed)failures.add(row);
         }
+        latencies.sort(Long::compareTo);
+        System.out.printf(Locale.ROOT,"AI evaluation metrics: tool_accuracy=%d/%d business_accuracy=%d/%d model_success=%d/%d fallback=%d/%d average_ms=%.1f p95_ms=%d%n",
+            toolCorrect,scenarios.size(),businessCorrect,scenarios.size(),modelSuccess,scenarios.size(),fallbackCount,scenarios.size(),
+            latencies.stream().mapToLong(Long::longValue).average().orElse(0),latencies.get((int)Math.ceil(latencies.size()*.95)-1));
         System.out.printf("AI evaluation: %d/%d passed%n",scenarios.size()-failures.size(),scenarios.size());
         assertTrue(failures.isEmpty(),()->String.join("\n",failures));
     }
