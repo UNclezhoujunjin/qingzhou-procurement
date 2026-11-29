@@ -12,6 +12,22 @@
 
 v23 已于 2026-11-29 合并 main（`56442c9`）并部署至阿里云。发布前端、后端、PostgreSQL、Docker 构建和发布包任务全部通过；部署脚本完成数据库备份、包校验和健康检查，线上 HTTPS 与新版静态资源核对通过。
 
+### 产品截图
+
+以下截图由 [线上浏览器验收任务](https://github.com/UNclezhoujunjin/qingzhou-procurement/actions/runs/46270582939) 实际访问已部署的 v23 游客入口生成，全部为模拟数据。
+
+![采购协同工作台](docs/screenshots/guest-dashboard.png)
+
+| 采购审批与入库 | 库存预警 |
+| --- | --- |
+| ![采购审批流程](docs/screenshots/guest-workflow.png) | ![库存预警](docs/screenshots/guest-inventory.png) |
+
+| AI 智能体示例（本地模拟） | 移动端工作台 |
+| --- | --- |
+| ![AI 补货示例](docs/screenshots/guest-agent.png) | <img src="docs/screenshots/guest-mobile.png" width="240" alt="移动端工作台" /> |
+
+桌面端浏览器验收完整通过申请、审批、采购下单、确认入库及库存更新；移动端以 390px 宽度验证四个页面和 AI 示例，没有页面级横向溢出。游客流程未发起业务 API 请求。
+
 ## 系统架构
 
 ```mermaid
