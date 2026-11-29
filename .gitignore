@@ -26,6 +26,7 @@ backups/
 .agents/
 docs/*.png
 release/
+demo-captures/
 # Local historical iteration notes
 docs/*-2026-11-02.md
 docs/*-2026-11-05.md
