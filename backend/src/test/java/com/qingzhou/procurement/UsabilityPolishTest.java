@@ -30,6 +30,26 @@ class UsabilityPolishTest {
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
 
+    @Test void deepSeekUsesBoundedJsonResponseAndGuideFailureFallsBack() throws Exception {
+        var uri=java.net.URI.create("https://api.deepseek.com/chat/completions");
+        var deepSeek=new InventoryAssistant(json,"test-key",uri.toString(),"deepseek-flash");
+        var body=json.valueToTree(deepSeek.requestBody(uri,"输出 JSON",Map.of("question","示例")));
+        assertEquals("disabled",body.path("thinking").path("type").asText());
+        assertEquals("json_object",body.path("response_format").path("type").asText());
+        assertEquals(1024,body.path("max_tokens").asInt());
+        var other=java.net.URI.create("https://api.siliconflow.cn/v1/chat/completions");
+        assertFalse(deepSeek.requestBody(other,"输出 JSON",Map.of()).containsKey("thinking"));
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("","","invalid_reply"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var answer=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("采购订单怎么收货？",null,null,null)));
+        assertEquals("fallback",answer.path("status").asText());
+        assertEquals("invalid_reply",answer.path("modelStatus").asText());
+        assertEquals("采购下单与收货",answer.path("results").get(0).path("title").asText());
+    }
+
     @Test void forecastAndLeadTimePlanUseNetIssuesAndRespectVisibility() throws Exception {
         db.update("UPDATE product SET stock=min_stock");
         db.update("UPDATE product SET enabled=FALSE WHERE id<>1");

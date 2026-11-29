@@ -30,6 +30,7 @@ class InventoryAgentController {
         knowledge：查找制度、审批规范、操作手册。query 留空。
         tasks：查看当前用户待办。query 可为 approval、purchase、receipt，或留空查看全部。
         guide：回答轻舟是做什么的、功能入口或业务规则。query 只能填 overview、approval、restock、orders、drafts、inventory、roles。
+        例如“采购订单怎么收货”使用 guide/orders；只输出简短 JSON 计划。
         问“去哪审批”用 guide/approval；问“我有哪些待审批”用 tasks/approval；两者都问时同时调用。
         用户追问刚才的商品且没有指定新商品时，用 inspect，query 留空以沿用当前商品。
         最多选择三个工具。无法判断或超出范围时输出 {"actions":[]}。
@@ -114,7 +115,8 @@ class InventoryAgentController {
                 actions=fallback(input.question());
                 if(!actions.isEmpty())status="fallback";
             }else if(actions.isEmpty()){
-                actions=exactCatalogFallback(input.question());
+                actions=fallback(input.question());
+                if(actions.isEmpty())actions=exactCatalogFallback(input.question());
                 if(!actions.isEmpty())status="fallback";
             }
         }
@@ -170,6 +172,16 @@ class InventoryAgentController {
             return List.of(new Action("shortages",""));
         if(Set.of("查看我的待办","我有哪些待办","看看我当前有哪些待办").contains(q))
             return List.of(new Action("tasks",""));
+        var guideTopic=switch(q){
+            case "轻舟是做什么的","轻舟是什么" -> "overview";
+            case "我要去哪里审批采购申请","采购申请如何审批" -> "approval";
+            case "怎么发起库存补货","如何发起库存补货" -> "restock";
+            case "采购订单怎么收货","采购订单如何收货","采购订单如何入库" -> "orders";
+            case "怎样保存草稿","如何保存草稿" -> "drafts";
+            case "有哪些团队角色","团队有哪些角色" -> "roles";
+            default -> "";
+        };
+        if(!guideTopic.isEmpty())return List.of(new Action("guide",guideTopic));
         return List.of();
     }
 
