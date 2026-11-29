@@ -42,6 +42,15 @@ class InventoryAssistantController {
         return products.stream().map(this::facts).toList();
     }
 
+    List<Snapshot> planningSnapshots(Account actor){
+        var products=writes.db.queryForList("""
+            SELECT p.*,s.lead_time_days FROM product p JOIN supplier s ON p.supplier_id=s.id
+            WHERE p.enabled=TRUE ORDER BY p.id
+            """);
+        browse.addReplenishment(actor,products);
+        return products.stream().map(this::facts).toList();
+    }
+
     Snapshot snapshot(Account actor,long productId){
         var product=writes.one("""
             SELECT p.*,s.name AS supplier_name FROM product p JOIN supplier s ON s.id=p.supplier_id

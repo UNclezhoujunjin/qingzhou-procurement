@@ -42,7 +42,10 @@ class ApiController {
         @NotBlank @Size(max=120) String name,@NotBlank @Size(max=40) String category,
         @NotBlank @Size(max=16) String unit,@NotNull @DecimalMin("0.01") @DecimalMax("99999999.99") @Digits(integer=8,fraction=2) BigDecimal price,
         @Min(0) @Max(100000) int minStock,@Positive long supplierId) {}
-    record SupplierInput(@NotBlank @Size(max=120) String name,@NotBlank @Size(max=64) String contact,@NotBlank @Size(max=32) String phone) {}
+    record SupplierInput(@NotBlank @Size(max=120) String name,@NotBlank @Size(max=64) String contact,@NotBlank @Size(max=32) String phone,
+        @Min(0) @Max(365) Integer leadTimeDays) {
+        SupplierInput(String name,String contact,String phone){this(name,contact,phone,null);}
+    }
     record UserInput(@NotBlank @Pattern(regexp="[a-zA-Z0-9_-]{3,64}") String username,
         @NotBlank @Size(max=64) String name,@NotBlank @Size(max=64) String department,
         @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE") String role,

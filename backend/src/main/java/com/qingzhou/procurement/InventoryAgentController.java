@@ -25,6 +25,9 @@ class InventoryAgentController {
         示例：“查询文件夹”输出 {"actions":[{"tool":"inspect","query":"文件夹"}]}。
         shortages：查看当前低库存商品。query 留空。
         plan：制定多商品预算补货计划。query 留空；预算由后端从用户问题读取。
+        forecast：查看历史领用数据推算的未来7天及30天需求。query 留空。
+        report：近7天采购经营报告。query 留空。
+        knowledge：查找制度、审批规范、操作手册。query 留空。
         tasks：查看当前用户待办。query 可为 approval、purchase、receipt，或留空查看全部。
         guide：回答轻舟是做什么的、功能入口或业务规则。query 只能填 overview、approval、restock、orders、drafts、inventory、roles。
         问“去哪审批”用 guide/approval；问“我有哪些待审批”用 tasks/approval；两者都问时同时调用。
@@ -40,10 +43,12 @@ class InventoryAgentController {
     private final WorkQueueController queue;
     private final ObjectMapper json;
     private final AgentMetrics metrics;
+    private final BusinessInsights insights;
+    private final ProcurementKnowledge knowledge;
 
     @org.springframework.beans.factory.annotation.Autowired
     InventoryAgentController(Accounts accounts,Writes writes,InventoryAssistant assistant,
-        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json,AgentMetrics metrics){
+        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json,AgentMetrics metrics,BusinessInsights insights,ProcurementKnowledge knowledge){
         this.accounts=accounts;
         this.writes=writes;
         this.assistant=assistant;
@@ -51,6 +56,12 @@ class InventoryAgentController {
         this.queue=queue;
         this.json=json;
         this.metrics=metrics;
+        this.insights=insights;
+        this.knowledge=knowledge;
+    }
+    InventoryAgentController(Accounts accounts,Writes writes,InventoryAssistant assistant,
+        InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json,AgentMetrics metrics){
+        this(accounts,writes,assistant,inventory,queue,json,metrics,new BusinessInsights(writes),new ProcurementKnowledge(assistant,json));
     }
     InventoryAgentController(Accounts accounts,Writes writes,InventoryAssistant assistant,
         InventoryAssistantController inventory,WorkQueueController queue,ObjectMapper json){
@@ -58,13 +69,19 @@ class InventoryAgentController {
     }
 
     record Input(@NotBlank @Size(max=300) String question,@Positive Long productId,
-        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|shortages|tasks|guide|plan") String tool){}
+        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|shortages|tasks|guide|plan|forecast|report|knowledge") String tool){}
     record Action(String tool,String query){}
 
     @PostMapping
     Map<String,Object> ask(Authentication auth,@Valid @RequestBody Input input){
         var actor=accounts.current(auth);
         long started=System.nanoTime(),modelMs=0;
+        if("knowledge".equals(input.tool())||(input.tool()==null&&input.question().matches(".*(知识库|制度|规范|手册|政策).*"))){
+            var result=knowledge.answer(input.question(),true);
+            String resultStatus=result.get("status").toString(),modelStatus=result.get("modelStatus").toString();
+            metrics.record("not_called".equals(modelStatus)?"direct":"model",modelStatus,resultStatus,elapsed(started),elapsed(started));
+            return Map.of("status",resultStatus,"modelStatus",modelStatus,"results",List.of(result));
+        }
         List<Action> actions;
         String status;
         String mode="direct",modelStatus="not_called";
@@ -108,6 +125,9 @@ class InventoryAgentController {
                 case "inspect" -> results.add(inspect(actor,input.productId(),action.query()));
                 case "guide" -> results.add(guide(actor,action.query()));
                 case "plan" -> results.add(plan(actor,input.question()));
+                case "forecast" -> results.add(insights.forecast(actor));
+                case "report" -> results.add(insights.report(actor));
+                case "knowledge" -> results.add(knowledge.answer(input.question(),false));
                 case "shortages" -> results.add(Map.of("tool","shortages","products",writes.db.queryForList("""
                     SELECT id,name,sku,stock,min_stock,unit FROM product
                     WHERE enabled=TRUE AND stock<min_stock
@@ -137,6 +157,11 @@ class InventoryAgentController {
     Map<String,Object> metrics(Authentication auth){
         accounts.current(auth).require("ADMIN");
         return metrics.summary();
+    }
+
+    @GetMapping("/approval/{id}")
+    Map<String,Object> approval(Authentication auth,@PathVariable String id){
+        return insights.approval(accounts.current(auth),id);
     }
 
     private List<Action> fallback(String question){
@@ -169,7 +194,7 @@ class InventoryAgentController {
             var queryNode=node.path("query");
             if(!queryNode.isMissingNode()&&!queryNode.isTextual())continue;
             String query=queryNode.asText().strip();
-            if(Set.of("inspect","shortages","tasks","guide","plan").contains(tool)&&query.length()<=80)
+            if(Set.of("inspect","shortages","tasks","guide","plan","forecast","report","knowledge").contains(tool)&&query.length()<=80)
                 actions.add(new Action(tool,query));
             if(actions.size()==3)break;
         }
@@ -185,16 +210,27 @@ class InventoryAgentController {
         BigDecimal budget=new BigDecimal(match.group(1).replace(",","").replace("，",""));
         if(budget.signum()<=0||budget.compareTo(new BigDecimal("100000000"))>0)
             return Map.of("tool","plan","message","预算必须大于 0 且不超过 1 亿元。");
-        var candidates=new ArrayList<>(inventory.shortageSnapshots(actor));
+        var candidates=new ArrayList<>(insights.canForecast(actor)?inventory.planningSnapshots(actor):inventory.shortageSnapshots(actor));
+        var demand=insights.demand(actor);
+        var needs=new HashMap<Long,Long>();
+        for(var item:candidates){
+            var p=item.product();var f=item.facts();
+            long id=((Number)p.get("id")).longValue();
+            var history=demand.getOrDefault(id,BusinessInsights.NO_HISTORY);
+            int lead=p.get("lead_time_days") instanceof Number days?days.intValue():0;
+            long leadDemand=history.estimate(lead);
+            needs.put(id,Math.max(0,((Number)f.get("minimum")).longValue()+leadDemand-((Number)f.get("stock")).longValue()-((Number)f.get("inbound")).longValue()));
+        }
         candidates.sort(Comparator.<InventoryAssistantController.Snapshot>comparingDouble(item->
-            ((Number)item.facts().get("suggested")).doubleValue()/Math.max(1,((Number)item.facts().get("minimum")).doubleValue())).reversed()
+            needs.get(((Number)item.product().get("id")).longValue()).doubleValue()/Math.max(1,((Number)item.facts().get("minimum")).doubleValue())).reversed()
             .thenComparingLong(item->((Number)item.product().get("id")).longValue()));
         var rows=new ArrayList<Map<String,Object>>();
         BigDecimal remaining=budget;
         int included=0;
         for(var item:candidates){
             var p=item.product();var f=item.facts();
-            long need=((Number)f.get("suggested")).longValue();
+            long id=((Number)p.get("id")).longValue();
+            long need=needs.get(id);
             if(need==0)continue;
             var price=new BigDecimal(p.get("price").toString());
             if(price.signum()<=0)continue;
@@ -206,7 +242,10 @@ class InventoryAgentController {
             rows.add(Map.ofEntries(Map.entry("productId",p.get("id")),Map.entry("name",p.get("name")),Map.entry("sku",p.get("sku")),
                 Map.entry("unit",p.get("unit")),Map.entry("stock",f.get("stock")),Map.entry("minimum",f.get("minimum")),Map.entry("inbound",f.get("inbound")),
                 Map.entry("pending",f.get("pending")),Map.entry("approved",f.get("approved")),Map.entry("need",need),Map.entry("price",price),
-                Map.entry("quantity",quantity),Map.entry("cost",cost),Map.entry("unfilled",need-quantity)));
+                Map.entry("quantity",quantity),Map.entry("cost",cost),Map.entry("unfilled",need-quantity),
+                Map.entry("leadDays",p.get("lead_time_days") instanceof Number days?days.intValue():-1),
+                Map.entry("leadDemand",p.get("lead_time_days") instanceof Number days?demand.getOrDefault(id,BusinessInsights.NO_HISTORY).estimate(days.intValue()):0),
+                Map.entry("historyEvents",demand.getOrDefault(id,BusinessInsights.NO_HISTORY).events())));
         }
         return Map.of("tool","plan","budget",budget,"spent",budget.subtract(remaining),"remaining",remaining,"rows",rows,
             "scope",actor.is("EMPLOYEE","MANAGER")?"待到货及待办仅统计当前账号可见范围。":"待到货及待办按当前业务权限统计。");
