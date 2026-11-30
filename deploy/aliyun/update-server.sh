@@ -2,7 +2,9 @@
 # Replace application only; preserve environment, database, backup jobs and DNS.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo 'Run with sudo bash update-server.sh'; exit 1; }
-cd /home/admin
+cd "${1:-/home/admin}"
+exec 9>/run/lock/qingzhou-deploy.lock
+flock -x -w 300 9
 sha256sum -c qingzhou.jar.sha256
 [[ -f /opt/qingzhou/app.jar && -f /etc/qingzhou/server.env ]] || {
   echo 'Existing server installation not found.'; exit 1;
@@ -36,7 +38,7 @@ mv /opt/qingzhou/app.jar.next /opt/qingzhou/app.jar
 systemctl reset-failed qingzhou
 systemctl start qingzhou
 for attempt in {1..60}; do
-  if curl --fail --silent --max-time 2 http://127.0.0.1:8080/actuator/health >/dev/null; then
+  if systemctl is-active --quiet qingzhou && curl --fail --silent --max-time 2 http://127.0.0.1:8080/actuator/health | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'; then
     complete=1
     echo 'Update healthy. Database and private configuration preserved.'
     echo "Previous package: $previous"
