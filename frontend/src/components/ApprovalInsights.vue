@@ -23,4 +23,5 @@ watch(()=>[props.requestId,props.version],load,{immediate:true})
 </template>
 <style scoped>
 .approval-insights{background:#f1f5ff;border:1px solid #dbe7ff;padding:15px;border-radius:9px;margin:14px 0}.approval-insights h3{font-size:15px;margin-bottom:8px;color:#2a4f90}.approval-insights p,.approval-insights li{font-size:12px;line-height:1.65}.approval-insights ul{margin:8px 0;padding-left:18px;color:#a05a1b}.approval-insights .btn{margin-top:10px}
+.approval-insights p,.approval-insights li{font-size:14px;line-height:1.75;color:#435974}.approval-insights ul li{color:#8b4b18}
 </style>

@@ -1,0 +1,89 @@
+/* Readable type scale. These rules follow the shared feature styles so that
+   old compact sizes cannot override the common hierarchy. */
+:root {
+  font-size: 14px;
+  --muted: #5f7187;
+}
+small, .small-copy { font-size: 12px; line-height: 1.7; }
+.mini-label, .breadcrumbs, .local-tag { font-size: 12px; color: #64758a; }
+.page-heading p { font-size: 14px; line-height: 1.65; color: var(--muted); }
+.page-heading h1 { font-size: 27px; }
+.sidebar nav button { font-size: 14px; }
+.workspace-label, .user-card strong { font-size: 13px; }
+.workspace-label small, .user-card small, .sidebar-note small { font-size: 12px; color: #acbfd7; }
+.nav-group, .sidebar-note { font-size: 12px; color: #a0b2c8; }
+.nav-count { font-size: 12px; }
+
+.btn, .text-button { font-size: 13px; }
+.btn { min-height: 38px; }
+.btn.compact, .warning-metric .text-button, .recent-panel .panel-title .text-button { font-size: 12px; }
+.btn.compact { min-height: 32px; }
+.row-actions .row-action { min-height: 34px; font-size: 13px; }
+.metric>div { font-size: 13px; color: #52647b; }
+.metric p, .metric>strong small { font-size: 12px; color: var(--muted); }
+.panel-title h2 { font-size: 16px; }
+.panel-title p { font-size: 13px; color: var(--muted); line-height: 1.6; }
+.flow-step>div>span, .flow-step strong small { font-size: 12px; color: #5f7187; }
+.subtle-tag, .count-label { font-size: 12px; color: #586b81; }
+
+table { font-size: 13px; }
+th { font-size: 12px; font-weight: 600; color: #52647b; }
+td { font-size: 13px; color: #3e526b; line-height: 1.65; }
+td strong { font-size: 13px; color: #253b55; }
+td small, td .document-number, .document-number { font-size: 12px; color: #65768b; line-height: 1.5; }
+.status, .category-tag { font-size: 12px; }
+.category-tag { color: #52647b; }
+.filter-tabs button { font-size: 13px; color: #586b81; }
+.filter-tabs button span { font-size: 12px; }
+.table-toolbar>.muted, .table-footer { font-size: 12px; color: #5f7187; }
+.inventory-banner strong { font-size: 14px; }
+.inventory-banner p, .inventory-banner>div:last-child>span { font-size: 13px; color: #526b91; line-height: 1.65; }
+
+.modal h2 { font-size: 21px; }
+.modal-body>label, .form-row>label, .login-card form>label, .field-block, .purchase-line label { font-size: 13px; color: #435974; }
+.modal input, .modal textarea, .modal select, .login-card input,
+.field-block input, .field-block select, .field-block textarea { font-size: 14px; color: #30455f; }
+.purchase-line input, .purchase-line select { font-size: 13px !important; }
+.form-intro, .form-hint, .form-error { font-size: 13px; line-height: 1.75; }
+.form-intro, .form-hint { color: #506782; }
+.form-error { color: #a53936; }
+.detail-grid dt, .section-caption>span { font-size: 12px; color: #5f7187; }
+.detail-grid dd, .section-caption { font-size: 14px; color: #3d5470; }
+.purchase-total { font-size: 13px; color: #586b81; }
+.feature-panel>p.muted, .profile-ident span { font-size: 13px; color: var(--muted); }
+.operation-history h3, .history-entry strong, .notification-row strong { font-size: 14px; color: #354d6c; }
+.history-entry p, .notification-row p { font-size: 13px; color: #52647b; line-height: 1.75; }
+.history-entry small, .notification-row small, .notification-row>.muted { font-size: 12px; color: #65768b; }
+
+.modal.agent-modal { width: 780px; max-width: 100%; }
+.agent-body { gap: 16px; font-size: 14px; }
+.agent-body > .muted { font-size: 14px; line-height: 1.75; }
+.agent-turns { max-height: min(48vh, 560px); }
+.agent-turn { padding: 16px; margin-bottom: 14px; color: #24384f; }
+.agent-turn > strong { display: block; font-size: 16px; font-weight: 600; line-height: 1.55; }
+.agent-turn .history-entry { margin-top: 12px; padding: 14px 0; }
+.agent-turn .history-entry:last-child { border-bottom: 0; padding-bottom: 2px; }
+.agent-turn .history-entry h3 { font-size: 17px; line-height: 1.5; color: #24384f; margin-bottom: 8px; }
+.agent-turn .history-entry p { font-size: 15px; line-height: 1.85; color: #3d526b; margin-top: 8px; }
+.agent-turn .history-entry strong, .agent-turn .history-entry b { font-size: 15px; font-weight: 600; color: #24384f; }
+.agent-turn .history-entry small, .agent-turn .small-copy { font-size: 12px; color: #5f7187; line-height: 1.65; }
+.agent-turn .history-entry .agent-search-source, .agent-turn .history-entry .form-hint { font-size: 13px; color: #415d84; line-height: 1.75; }
+.agent-trace, .agent-context, .agent-plan-filters label { font-size: 13px; }
+.agent-trace { padding: 11px 13px; }
+.agent-trace summary { line-height: 1.6; font-size: 14px; }
+.agent-trace-step small { font-size: 12px; color: #536981; }
+.agent-catalog-row { font-size: 14px; line-height: 1.65; }
+.agent-catalog-row small { font-size: 12px; color: #536981; }
+.agent-body .field-block, .agent-body .form-hint { font-size: 13px; }
+.agent-body .field-block textarea { font-size: 15px; }
+
+@media (max-width: 720px) {
+  .page-heading h1 { font-size: 23px; }
+  .page-heading p { font-size: 13px; }
+  .modal h2 { font-size: 19px; }
+  .modal.agent-modal .modal-body { padding-inline: 16px; }
+  .agent-turn { padding: 13px; }
+  .agent-turn .history-entry p { font-size: 14px; }
+  .agent-body .row-actions { flex-wrap: wrap; }
+  .agent-body .row-action { white-space: normal; }
+}

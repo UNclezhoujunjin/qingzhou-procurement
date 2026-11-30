@@ -226,4 +226,15 @@ function selectProduct(product:Candidate){
 <style scoped>
 .knowledge-answer{white-space:pre-line;line-height:1.8}.knowledge-source{padding:10px 0;border-top:1px solid #e4ebf4;font-size:12px}.knowledge-source summary{cursor:pointer;color:#315b9b}.knowledge-source p{margin-top:8px;line-height:1.7}.agent-insight-table{overflow:auto;margin-top:10px}.agent-insight-table table{min-width:450px;width:100%;font-size:12px}.agent-insight-table th,.agent-insight-table td{padding:8px;white-space:nowrap}
 .agent-plan-budget{display:flex;gap:10px;align-items:end;margin:16px 0}.agent-plan-budget label{flex:1;font-size:12px}.agent-plan-budget input{margin-top:6px}.agent-plan-budget button{white-space:nowrap}.agent-plan-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.agent-plan-summary>div{background:#edf3ff;padding:10px;border-radius:8px;min-width:0}.agent-plan-summary small,.agent-plan-summary strong{display:block}.agent-plan-summary strong{margin-top:5px;color:#2a53a0;overflow-wrap:anywhere}.agent-plan-progress{width:100%;accent-color:#3461cf}.agent-plan-row{border-top:1px solid #e4ebf4;padding:12px 0}.agent-plan-row p{margin:5px 0;font-size:12px}
+.knowledge-source{font-size:13px;color:#405874}.knowledge-source summary{font-weight:600;line-height:1.6}
+.knowledge-source p.knowledge-answer,.knowledge-answer{font-size:15px;line-height:1.9}
+.agent-insight-table table{font-size:13px}
+.agent-insight-table th{font-size:12px;color:#52647b}
+.agent-insight-table td{font-size:13px;color:#3e526b}
+.agent-plan-budget{margin:8px 0;flex-wrap:wrap}
+.agent-plan-budget label{font-size:13px;min-width:140px}
+.agent-plan-summary small{font-size:13px;color:#52647b}
+.agent-plan-summary strong{font-size:17px;font-weight:600}
+.agent-plan-row p{font-size:14px;line-height:1.75}
+@media(max-width:520px){.agent-plan-budget{align-items:stretch}.agent-plan-budget label{min-width:120px}.agent-plan-budget>.btn{width:100%}.agent-plan-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.agent-plan-summary>div:last-child{grid-column:1/-1}}
 </style>

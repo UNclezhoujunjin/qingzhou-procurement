@@ -28,4 +28,5 @@ onMounted(load)
 </template>
 <style scoped>
 .ai-metrics{padding:22px;margin-bottom:20px}.ai-metrics-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}.ai-metrics h2{font-size:19px}.ai-metrics p{font-size:12px;color:#6b809c;margin:8px 0}.ai-metrics-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.ai-metrics-grid>div{padding:16px;background:#f2f6fc;border-radius:9px}.ai-metrics-grid span,.ai-metrics-grid small{display:block;font-size:11px;color:#60758e}.ai-metrics-grid strong{display:block;font-size:24px;color:#2852a5;margin:9px 0}.ai-statuses{display:flex;gap:8px;flex-wrap:wrap}.ai-statuses span{background:#edf2fa;border-radius:5px;padding:6px 9px;font-size:12px}@media(max-width:850px){.ai-metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ai-metrics p,.ai-statuses span{font-size:13px;color:#435974}.ai-metrics-grid span,.ai-metrics-grid small{font-size:13px;color:#52647b}
 </style>
