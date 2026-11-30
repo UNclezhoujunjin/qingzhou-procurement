@@ -47,7 +47,8 @@ class ApprovalRoutingController {
  List<Map<String,Object>> reassignCandidates(Authentication auth,@PathVariable String id){
   accounts.current(auth).require("ADMIN");
   var request=writes.one(ProcurementService.REQUEST_SELECT+" WHERE r.id=?",id);
-  return routing.candidates(applicant(request)).stream().filter(p->!Objects.equals(p.get("id"),request.get("approver_id"))).toList();
+  return routing.candidates(applicant(request)).stream().filter(p->!Objects.equals(p.get("id"),request.get("approver_id")))
+      .filter(p->!Boolean.TRUE.equals(request.get("requires_admin_approval"))||"ADMIN".equals(p.get("role"))).toList();
  }
 
  @PostMapping("/{id}/reassign") @Transactional
@@ -62,6 +63,7 @@ class ApprovalRoutingController {
       ((Number)request.get("version")).intValue()!=input.version())throw new BusinessError(409,"申请状态已变化，请刷新后改派");
   var applicant=applicant(request);
   long replacement=routing.validate(applicant,input.approverId());
+  if(Boolean.TRUE.equals(request.get("requires_admin_approval")))new BudgetPolicy(writes.db).requireAdmin(replacement);
   if(Objects.equals(replacement,request.get("approver_id")))throw new BusinessError(409,"请选择另一位负责人");
   writes.db.update("UPDATE purchase_request SET approver_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",replacement,id);
   String number=request.get("number").toString();
