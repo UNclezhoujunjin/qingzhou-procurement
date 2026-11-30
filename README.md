@@ -90,7 +90,7 @@ flowchart LR
 
 项目使用自己的 `backend/settings.xml` 和 `.cache/m2`，不修改全局 Maven 配置。
 
-开发分支、GitHub Actions 自动验证、main 发布包和服务器健康检查见 [开发与发布流程](docs/development-release.md)。
+开发分支、GitHub Actions 自动验证、main 发布包、SSH 自动部署和服务器健康检查见 [开发与发布流程](docs/development-release.md)。首次配置专用部署账号及 GitHub Secrets 后即可启用全自动部署。
 
 也可以在开发时，在两个终端中分别运行：
 

@@ -1,5 +1,5 @@
 name: verify
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -65,10 +65,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Check deployment shell scripts
+        run: |
+          bash -n deploy/aliyun/update-server.sh
+          bash -n deploy/aliyun/ci-deploy-server.sh
+          bash -n deploy/aliyun/setup-ci-deploy.sh
       - name: Build the combined Vue and Spring Boot deployment image
         run: docker build --tag qingzhou-procurement:verify .
   release-package:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [backend, frontend, backend-postgres, deployment-image]
     runs-on: ubuntu-latest
     steps:
@@ -108,3 +113,49 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 30
+  deploy-production:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    needs: release-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: qingzhou-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qingzhou-server-${{ github.sha }}
+          path: release
+      - name: Verify artifact and deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_PUBLIC_URL: ${{ vars.DEPLOY_PUBLIC_URL }}
+          VITE_SITE_ICP_NUMBER: ${{ vars.VITE_SITE_ICP_NUMBER }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" && -n "$DEPLOY_PUBLIC_URL" && -n "$VITE_SITE_ICP_NUMBER" ]]
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ && "$DEPLOY_PUBLIC_URL" == https://* ]]
+          actual_main=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          if [[ "$actual_main" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit exists; skipping superseded deployment."
+            exit 0
+          fi
+          (cd release && sha256sum -c qingzhou.jar.sha256)
+          expected=$(cut -d ' ' -f 1 release/qingzhou.jar.sha256)
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/key" "$ssh_dir/known_hosts"
+          opts=(-i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15)
+          target="qingzhou-deploy@$DEPLOY_HOST"
+          scp "${opts[@]}" release/qingzhou.jar release/qingzhou.jar.sha256 "$target:incoming/"
+          result=$(ssh "${opts[@]}" "$target" 'sudo -n /usr/local/sbin/qingzhou-ci-deploy')
+          printf '%s\n' "$result"
+          grep -Fxq "DEPLOYED_SHA256=$expected" <<< "$result"
+          curl --fail --show-error --silent --max-time 20 --retry 3 --retry-delay 3 "${DEPLOY_PUBLIC_URL%/}/" >/dev/null
+          echo "Production deployment and HTTPS check passed."
