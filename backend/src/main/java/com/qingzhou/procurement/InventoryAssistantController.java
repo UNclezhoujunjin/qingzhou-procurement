@@ -35,7 +35,7 @@ class InventoryAssistantController {
 
     List<Snapshot> shortageSnapshots(Account actor){
         var products=writes.db.queryForList("""
-            SELECT p.* FROM product p WHERE p.enabled=TRUE AND p.stock<p.min_stock
+            SELECT p.*,s.name AS supplier_name FROM product p JOIN supplier s ON s.id=p.supplier_id WHERE p.enabled=TRUE AND p.stock<p.min_stock
             ORDER BY p.id
             """);
         browse.addReplenishment(actor,products);
@@ -44,7 +44,7 @@ class InventoryAssistantController {
 
     List<Snapshot> planningSnapshots(Account actor){
         var products=writes.db.queryForList("""
-            SELECT p.*,s.lead_time_days FROM product p JOIN supplier s ON p.supplier_id=s.id
+            SELECT p.*,s.name AS supplier_name,s.lead_time_days FROM product p JOIN supplier s ON s.id=p.supplier_id
             WHERE p.enabled=TRUE ORDER BY p.id
             """);
         browse.addReplenishment(actor,products);
@@ -75,7 +75,7 @@ class InventoryAssistantController {
         var facts=Map.<String,Object>of(
             "stock",stock,"minimum",minimum,"gap",gap,"inbound",inbound,
             "pending",quantities.getOrDefault("PENDING",0L),"approved",quantities.getOrDefault("APPROVED",0L),
-            "suggested",Math.max(0,gap-inbound),"unit",product.get("unit"),"enabled",product.get("enabled"));
+            "suggested",Math.max(0,gap-inbound-quantities.getOrDefault("PENDING",0L)-quantities.getOrDefault("APPROVED",0L)),"unit",product.get("unit"),"enabled",product.get("enabled"));
         return new Snapshot(product,facts);
     }
 }

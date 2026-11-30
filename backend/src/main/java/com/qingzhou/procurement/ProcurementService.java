@@ -47,6 +47,7 @@ class ProcurementService {
         String fingerprint=items.toString()+":"+input.reason()+":"+input.approverId();
         if(requestType.equals("RESTOCK"))fingerprint+=":RESTOCK";
         if(input.budget()!=null)fingerprint+=":BUDGET:"+input.budget().stripTrailingZeros().toPlainString();
+        if(input.planningDays()!=null)fingerprint+=":DAYS:"+BudgetPolicy.days(input.planningDays());
         String existing=claim(a,"CREATE_REQUEST",key,fingerprint,id);
         if(existing!=null) return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",existing));
         long approver=routing.validate(a,input.approverId());
@@ -56,6 +57,7 @@ class ProcurementService {
             id,number("PR",id),a.id(),first.productId(),first.quantity(),p.get("price"),input.reason().strip(),approver,requestType,input.budget());
         lines.snapshot(id,items);
         checkBudget(id,input.budget());
+        applyBudgetPolicy(a,id,input.budget(),approver,requestType,input.planningDays());
         audit(a,"提交采购申请",number("PR",id),"共 "+items.size()+" 项商品；"+input.reason());
         routing.notify(a,id,number("PR",id),approver);
         return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",id));
@@ -67,6 +69,7 @@ class ProcurementService {
         var r=one(REQUEST_SELECT+" WHERE r.id=?",id);
         if(!r.get("lifecycle_state").equals("ACTIVE"))throw new BusinessError(409,"申请已撤回或结束，请刷新后处理");
         if(r.get("approver_id")!=null&&((Number)r.get("approver_id")).longValue()!=a.id())throw new BusinessError(403,"此申请已指定其他审批负责人");
+        if(Boolean.TRUE.equals(r.get("requires_admin_approval")))a.require("ADMIN");
         if (a.is("MANAGER") && !a.department().equals(r.get("department"))) throw new BusinessError(403,"只能审批本部门申请");
         if (((Number)r.get("applicant_id")).longValue()==a.id()) throw new BusinessError(403,"不能审批自己的采购申请");
         if (input.decision().equals("REJECTED") && input.note().isBlank()) throw new BusinessError(400,"请填写驳回原因");
@@ -182,11 +185,13 @@ class ProcurementService {
         var r=input.data();long approver=routing.validate(a,r.approverId());var items=lines.normalize(r);var first=items.get(0);
         var product=one("SELECT * FROM product WHERE id=? FOR UPDATE",first.productId());
         db.update("DELETE FROM request_line WHERE request_id=?",id);
-        BigDecimal budget=old.get("budget") instanceof BigDecimal existing?existing:r.budget();
+        BigDecimal budget=old.get("budget") instanceof BigDecimal existing?(r.budget()==null?existing:existing.min(r.budget())):r.budget();
         db.update("UPDATE purchase_request SET product_id=?,quantity=?,unit_price=?,reason=?,approver_id=?,budget=?,status='PENDING',lifecycle_state='ACTIVE',reviewer_id=NULL,review_note=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             first.productId(),first.quantity(),product.get("price"),r.reason().strip(),approver,budget,id);
         lines.snapshot(id,items);
         checkBudget(id,budget);
+        applyBudgetPolicy(a,id,budget,approver,Objects.toString(old.get("request_type"),"PURCHASE"),
+            r.planningDays()!=null?r.planningDays():old.get("planning_days") instanceof Number n?n.intValue():null);
         audit(a,old.get("status").equals("REJECTED")?"修改并重新提交":"修改采购申请",old.get("number").toString(),
             "原商品 #"+old.get("product_id")+" × "+old.get("quantity")+"；调整为 "+items.size()+" 项商品");
         routing.notify(a,id,old.get("number").toString(),approver);
@@ -197,6 +202,16 @@ class ProcurementService {
         if(budget==null)return;
         BigDecimal amount=db.queryForObject("SELECT SUM(quantity*unit_price) FROM request_line WHERE request_id=?",BigDecimal.class,id);
         if(amount!=null&&amount.compareTo(budget)>0)throw new BusinessError(400,"当前商品单价及数量超出补货预算，请重新核对计划");
+    }
+    private void applyBudgetPolicy(Account actor,String id,BigDecimal budget,long approver,String type,Integer planningDays){
+        var policy=new BudgetPolicy(db);
+        boolean elevated=policy.validate(actor,id,budget,approver);
+        Integer days=null;
+        if("RESTOCK".equals(type)){
+            days=BudgetPolicy.days(planningDays);
+            policy.validateRestock(actor,id,days,new BusinessInsights(new Writes(db)).demand(actor));
+        }
+        db.update("UPDATE purchase_request SET requires_admin_approval=?,planning_days=? WHERE id=?",elevated,days,id);
     }
 
     @Transactional
@@ -214,7 +229,7 @@ class ProcurementService {
             SELECT r.number FROM purchase_request r JOIN app_user u ON u.id=r.applicant_id
             LEFT JOIN app_user approver ON approver.id=r.approver_id
             WHERE r.status='PENDING' AND r.lifecycle_state='ACTIVE' AND (
-              (r.approver_id=? AND (NOT ? OR (?<>'ADMIN' AND (?<>'MANAGER' OR u.department<>?))))
+              (r.approver_id=? AND (NOT ? OR (?<>'ADMIN' AND (r.requires_admin_approval=TRUE OR ?<>'MANAGER' OR u.department<>?))))
               OR (r.applicant_id=? AND approver.role='MANAGER' AND u.department<>? AND approver.department<>?)
             ) ORDER BY r.created_at LIMIT 5
             """,String.class,id,input.enabled(),input.role(),input.role(),department,id,department,department);

@@ -51,6 +51,7 @@ class UsabilityPolishTest {
     }
 
     @Test void forecastAndLeadTimePlanUseNetIssuesAndRespectVisibility() throws Exception {
+        db.update("UPDATE purchase_request SET lifecycle_state='CLOSED' WHERE lifecycle_state='ACTIVE' AND status IN ('PENDING','APPROVED')");
         db.update("UPDATE product SET stock=min_stock");
         db.update("UPDATE product SET enabled=FALSE WHERE id<>1");
         db.update("UPDATE product SET price=10 WHERE id=1");
@@ -164,6 +165,35 @@ class UsabilityPolishTest {
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("当前商品单价及数量超出补货预算，请重新核对计划"));
     }
 
+    @Test void budgetPolicyAppliesRoleCapElevatedApprovalAndRestockCoverage() throws Exception {
+        mvc.perform(get("/api/budget-policy").with(user("employee"))).andExpect(status().isOk()).andExpect(jsonPath("$.cap").value(50000));
+        mvc.perform(put("/api/budget-policy").with(user("employee")).with(csrf()).contentType("application/json")
+            .content("{\"employeeCap\":100,\"managerCap\":200,\"adminCap\":300,\"adminThreshold\":50,\"version\":0}")).andExpect(status().isForbidden());
+        mvc.perform(put("/api/budget-policy").with(user("admin")).with(csrf()).contentType("application/json")
+            .content("{\"employeeCap\":100,\"managerCap\":200,\"adminCap\":300,\"adminThreshold\":50,\"version\":0}")).andExpect(status().isOk());
+        db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'BUDGET-TEST','预算测试商品','测试分类','件',10,10,0,MIN(id) FROM supplier");
+        long id=db.queryForObject("SELECT id FROM product WHERE sku='BUDGET-TEST'",Long.class);
+        var employee=new Account(2,"employee","员工","产品研发部","EMPLOYEE");
+        var employee2=new Account(6,"employee2","员工2","市场运营部","EMPLOYEE");
+        // Use a read-only tool to assert the policy and range rather than relying on a model.
+        var agent=new InventoryAgentController(accounts,writes,org.mockito.Mockito.mock(InventoryAssistant.class),inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var options=new InventoryAgentController.PlanOptions(15,"BUDGET-TEST","测试分类","");
+        var plan=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("生成补货计划预算100元",null,null,"plan",null,options))).path("results").get(0);
+        assertEquals(15,plan.path("days").asInt());
+        assertEquals(1,plan.path("rows").size());
+        assertEquals(100,plan.path("totalNeedCost").asInt());
+        assertTrue(plan.path("warnings").toString().contains("管理员审批"));
+        var request=procurement.createRequest(employee,new ApiController.RequestInput(id,6,"首次补货",null,1L,"RESTOCK"),UUID.randomUUID().toString());
+        assertEquals(true,request.get("requires_admin_approval"));
+        var covered=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("生成补货计划预算100元",null,null,"plan",null,options))).path("results").path(0);
+        assertEquals(40,covered.path("totalNeedCost").asInt());
+        assertTrue(covered.path("warnings").toString().contains("重复采购"));
+        assertThrows(BusinessError.class,()->procurement.createRequest(employee2,new ApiController.RequestInput(id,5,"重复补货",null,1L,"RESTOCK"),UUID.randomUUID().toString()));
+        assertThrows(BusinessError.class,()->procurement.createRequest(employee,new ApiController.RequestInput(id,11,"超限",null,1L,"PURCHASE"),UUID.randomUUID().toString()));
+        assertThrows(BusinessError.class,()->procurement.createRequest(employee,new ApiController.RequestInput(id,5,"大额审批",null,3L,"PURCHASE"),UUID.randomUUID().toString()));
+    }
+
     @Test void agentReportsModelFailuresAndKeepsDirectInventoryAvailable() throws Exception {
         var model=org.mockito.Mockito.mock(InventoryAssistant.class);
         var completion=org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()));
@@ -174,7 +204,7 @@ class UsabilityPolishTest {
         var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
         var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
         for(String expected:List.of("timeout","invalid_reply","invalid_reply","ready")){
-            var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查看办公纸",null,null,null)));
+            var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查看不存在的物资XYZ",null,null,null)));
             assertEquals(expected,response.path("status").asText());
             assertTrue(response.path("results").isEmpty());
             var direct=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查看低库存商品",null,null,"shortages")));
@@ -227,6 +257,65 @@ class UsabilityPolishTest {
         assertEquals(2,answer.path("results").path(0).path("candidates").size());
     }
 
+    @Test void agentSearchesActualInventoryByAliasAndCategoryWithoutModel() throws Exception {
+        db.update("INSERT INTO product(sku,name,category,unit,price,stock,min_stock,supplier_id) SELECT 'SEARCH-PAPER','测试 A4 复印纸','办公耗材','箱',125,20,46,MIN(id) FROM supplier");
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("","","timeout"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var answer=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("查一下办公纸库存",null,null,null)));
+        assertEquals("fallback",answer.path("status").asText());
+        var result=answer.path("results").path(0);
+        assertEquals("inspect",result.path("tool").asText());
+        assertTrue(result.path("product").path("sku").asText().equals("SEARCH-PAPER")||
+            java.util.stream.StreamSupport.stream(result.path("candidates").spliterator(),false).anyMatch(p->p.path("sku").asText().equals("SEARCH-PAPER")));
+        var catalog=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("有哪些办公用品",null,null,null))).path("results").path(0);
+        assertEquals("catalog",catalog.path("tool").asText());
+        assertTrue(java.util.stream.StreamSupport.stream(catalog.path("products").spliterator(),false)
+            .anyMatch(p->p.path("sku").asText().equals("SEARCH-PAPER")&&p.path("stock").asInt()==20));
+    }
+
+    @Test void businessAgentSearchesScopedRecordsAndPreservesFollowupFilters() throws Exception {
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("{\"actions\":[{\"tool\":\"requests\",\"query\":\"办公纸\"}]}","","ready"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var employee=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var adminAuth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
+        var result=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("查询最近30天办公纸采购记录",null,null,null)));
+        assertEquals("requests",result.path("trace").path(0).path("tool").asText());
+        var first=result.path("results").path(0);
+        assertEquals(1,first.path("total").asInt());
+        assertEquals(1250,first.path("amount").asInt());
+        var context=json.treeToValue(first.path("filter"),AgentBusinessSearch.Filter.class);
+        var follow=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("其中哪些待审批",null,"查询最近30天办公纸采购记录",null,context)));
+        assertEquals("direct",follow.path("status").asText());
+        assertEquals(30,follow.path("results").path(0).path("filter").path("days").asInt());
+        assertEquals("PENDING",follow.path("results").path(0).path("filter").path("status").asText());
+        assertEquals(1,follow.path("results").path(0).path("total").asInt());
+        var all=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("查看采购申请",null,null,"requests"))).path("results").path(0);
+        assertEquals(db.queryForObject("SELECT COUNT(*) FROM purchase_request WHERE applicant_id=(SELECT id FROM app_user WHERE username='employee')",Integer.class),all.path("total").asInt());
+        assertTrue(db.queryForObject("SELECT COUNT(*) FROM purchase_request",Integer.class)>all.path("total").asInt());
+        var manager=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("manager","",List.of());
+        var department=json.valueToTree(agent.ask(manager,new InventoryAgentController.Input("查看采购申请",null,null,"requests"))).path("results").path(0);
+        assertEquals(db.queryForObject("SELECT COUNT(*) FROM purchase_request r JOIN app_user u ON u.id=r.applicant_id WHERE u.department=(SELECT department FROM app_user WHERE username='manager')",Integer.class),department.path("total").asInt());
+        var denied=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("查看采购订单",null,null,"orders"))).path("results").path(0);
+        assertFalse(denied.has("rows"));
+        assertTrue(denied.has("message"));
+        var orders=json.valueToTree(agent.ask(adminAuth,new InventoryAgentController.Input("查看采购订单",null,null,"orders"))).path("results").path(0);
+        assertEquals(db.queryForObject("SELECT COUNT(*) FROM purchase_order",Integer.class),orders.path("total").asInt());
+        assertEquals(0,db.queryForObject("SELECT COALESCE(SUM(quantity*unit_price),0) FROM order_line",java.math.BigDecimal.class).compareTo(orders.path("amount").decimalValue()));
+        var suppliers=json.valueToTree(agent.ask(employee,new InventoryAgentController.Input("对比供应商",null,null,"suppliers"))).path("results").path(0);
+        assertFalse(suppliers.has("rows"));
+        db.update("UPDATE supplier SET lead_time_days=NULL");
+        db.update("UPDATE supplier SET lead_time_days=3 WHERE id=2");
+        var compare=json.valueToTree(agent.ask(adminAuth,new InventoryAgentController.Input("对比供应商",null,null,"suppliers"))).path("results").path(0);
+        assertEquals(Math.min(20,db.queryForObject("SELECT COUNT(*) FROM supplier",Integer.class)),compare.path("rows").size());
+        assertEquals(3,compare.path("rows").path(0).path("lead_time_days").asInt());
+        assertTrue(compare.path("summary").asText().contains("3 天"));
+    }
+
     @Test
     @EnabledIfEnvironmentVariable(named="QINGZHOU_AI_LIVE_EVAL",matches="1")
     void liveInventoryAgentEvaluation() throws Exception {
@@ -275,13 +364,24 @@ class UsabilityPolishTest {
         number=0;
         for(String question:List.of("它还需要补多少？","刚才那个的安全库存是多少？","它现在有多少库存？","再看看它的在途数量"))
             scenarios.add(new Scenario("followup-"+(++number),question,"inspect",selected,"查看 EVAL-FOLDER-A 库存",stock));
+        scenarios.add(new Scenario("catalog-1","列出分类为演示的所有商品","catalog",null,null,result->{
+            var ids=new TreeSet<String>();result.path("products").forEach(p->ids.add(p.path("sku").asText()));
+            return ids.containsAll(Set.of("EVAL-FOLDER-A","EVAL-FOLDER-B"));
+        }));
+        scenarios.add(new Scenario("history-1","查一下最近30天办公纸的采购申请","requests",null,null,result->
+            result.path("total").asInt()==1&&result.path("amount").asInt()==1250&&result.path("filter").path("days").asInt()==30));
+        scenarios.add(new Scenario("history-2","查看采购订单记录","orders",null,null,result->result.has("message")&&!result.has("rows")));
+        scenarios.add(new Scenario("supplier-denied","对比供应商登记交期和历史订单","suppliers",null,null,result->result.has("message")&&!result.has("rows")));
+        scenarios.add(new Scenario("supplier-admin","对比供应商登记交期和历史订单","suppliers",null,null,result->result.path("rows").size()==3&&result.has("summary")));
         var failures=new ArrayList<String>();
         var latencies=new ArrayList<Long>();
         int toolCorrect=0,businessCorrect=0,modelSuccess=0,fallbackCount=0;
         for(var scenario:scenarios){
             if(scenario!=scenarios.get(0))Thread.sleep(1600);
             long start=System.nanoTime();
-            var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input(scenario.question(),scenario.selected(),scenario.previous(),null)));
+            var scenarioAuth=scenario.id().equals("supplier-admin")?
+                org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of()):auth;
+            var response=json.valueToTree(agent.ask(scenarioAuth,new InventoryAgentController.Input(scenario.question(),scenario.selected(),scenario.previous(),null)));
             long milliseconds=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
             String status=response.path("status").asText();
             var results=response.path("results");
