@@ -24,14 +24,17 @@ const products=computed(()=>[
 const shortages=computed(()=>products.value.filter(p=>p.stock<p.min))
 const value=computed(()=>products.value.reduce((sum,p)=>sum+p.stock*p.price,0))
 const status=computed(()=>['草稿','待审批','待下单','待收货','已入库'][step.value])
-const prompts=['A4 办公纸还需要补多少？','哪些商品低于安全库存？','我有哪些待办？','采购申请如何审批？']
+const prompts=['A4 办公纸还需要补多少？','哪些商品低于安全库存？','我有哪些待办？','采购申请如何审批？','采购制度如何规定审批？','预测办公纸未来7天需求','生成本周采购经营周报']
 const question=ref('')
 const turns=ref<{question:string;answer:string;draft:boolean}[]>([])
 function ask(input:string){
  const q=input.trim();if(!q)return
  const p=products.value[0]!
  let answer='',draft=false
- if(/待办|进度/.test(q))answer='办公纸补货单：'+status.value+'。'+(current.value?'下一步：'+current.value.role+' · '+current.value.name:'流程已完成。')
+ if(/制度|规范|知识库|手册/.test(q))answer='知识库示例 [KB-02] 轻舟示例审批规范 §2：申请人不能审批本人创建的申请；指定负责人审批，主管限本部门；驳回须填写理由。正式智能体会检索相关原文并生成带引用的答案。'
+ else if(/预测|未来/.test(q))answer='模拟历史：办公纸近30天领用35包、归还5包，净领用30包，日均1包；预计未来7天需求7包、30天需求30包。示例为均值外推，需结合实际需求核对。'
+ else if(/周报|经营报告/.test(q))answer='模拟经营摘要：当前展示 '+products.value.length+' 种商品，'+shortages.value.length+' 种低于安全库存。办公纸采购状态：'+status.value+'。库存参考价值 ¥'+value.value.toFixed(2)+'，建议关注低库存与待办。'
+ else if(/待办|进度/.test(q))answer='办公纸补货单：'+status.value+'。'+(current.value?'下一步：'+current.value.role+' · '+current.value.name:'流程已完成。')
  else if(/审批|流程/.test(q))answer='申请人提交 → 指定主管审批 → 采购人员下单 → 仓管确认收货。收货完成后才增加库存。'
  else if(/办公纸|A4|OF-001/i.test(q)){const gap=Math.max(0,p.min-p.stock-p.inbound);answer='现存量 '+p.stock+' 包，安全库存 '+p.min+' 包，待到货 '+p.inbound+' 包。建议补货 '+gap+' 包，预计金额 ¥'+(gap*p.price).toFixed(2)+'。';draft=gap>0&&step.value===0}
  else if(/库存|预警|商品/.test(q))answer=shortages.value.map(p=>p.name+'：当前 '+p.stock+'，安全线 '+p.min+'，缺口 '+(p.min-p.stock)).join('；')||'所有商品均达到安全库存。'

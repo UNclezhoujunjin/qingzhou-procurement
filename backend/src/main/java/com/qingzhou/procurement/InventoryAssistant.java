@@ -7,6 +7,7 @@ import java.net.http.*;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
@@ -73,9 +74,7 @@ class InventoryAssistant {
             if(now<next||!nextCall.compareAndSet(next,now+1500))return new Reply("","","busy");
             URI uri=URI.create(endpoint);
             if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null)return new Reply("","","unavailable");
-            String body=json.writeValueAsString(Map.of("model",model,"max_tokens",500,"temperature",0.2,
-                "messages",List.of(Map.of("role","system","content",prompt),
-                    Map.of("role","user","content",json.writeValueAsString(context)))));
+            String body=json.writeValueAsString(requestBody(uri,prompt,context));
             var request=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15))
                 .header("Authorization","Bearer "+key).header("Content-Type","application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
@@ -97,7 +96,8 @@ class InventoryAssistant {
             String finish=choice.path("finish_reason").asText();
             String content=choice.path("message").path("content").asText().strip();
             if("length".equals(finish)||content.isBlank()){
-                log.warn("Inventory AI reply was empty or reached the output limit");
+                log.warn("Inventory AI reply unusable: finish_reason={}, empty_content={}",
+                    "length".equals(finish)?"length":"other",content.isBlank());
                 return new Reply("","","invalid_reply");
             }
             if(content.startsWith("```")&&content.endsWith("```")&&content.contains("\n"))
@@ -115,5 +115,20 @@ class InventoryAssistant {
         }finally{
             slots.release();
         }
+    }
+
+    Map<String,Object> requestBody(URI uri,String prompt,Map<String,Object> context) throws com.fasterxml.jackson.core.JsonProcessingException {
+        var body=new LinkedHashMap<String,Object>();
+        body.put("model",model);
+        body.put("max_tokens",1024);
+        body.put("temperature",0.2);
+        body.put("messages",List.of(Map.of("role","system","content",prompt),
+            Map.of("role","user","content",json.writeValueAsString(context))));
+        if("api.deepseek.com".equalsIgnoreCase(uri.getHost())&&
+            ("deepseek-flash".equals(model)||"deepseek-v4-pro".equals(model))){
+            body.put("thinking",Map.of("type","disabled"));
+            body.put("response_format",Map.of("type","json_object"));
+        }
+        return body;
     }
 }

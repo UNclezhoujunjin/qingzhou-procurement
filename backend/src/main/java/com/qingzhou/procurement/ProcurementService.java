@@ -52,8 +52,8 @@ class ProcurementService {
         long approver=routing.validate(a,input.approverId());
         var first=items.get(0);
         var p=one("SELECT * FROM product WHERE id=? FOR UPDATE",first.productId());
-        db.update("INSERT INTO purchase_request(id,number,applicant_id,product_id,quantity,unit_price,reason,approver_id,status,request_type) VALUES (?,?,?,?,?,?,?,?,'PENDING',?)",
-            id,number("PR",id),a.id(),first.productId(),first.quantity(),p.get("price"),input.reason().strip(),approver,requestType);
+        db.update("INSERT INTO purchase_request(id,number,applicant_id,product_id,quantity,unit_price,reason,approver_id,status,request_type,budget) VALUES (?,?,?,?,?,?,?,?,'PENDING',?,?)",
+            id,number("PR",id),a.id(),first.productId(),first.quantity(),p.get("price"),input.reason().strip(),approver,requestType,input.budget());
         lines.snapshot(id,items);
         checkBudget(id,input.budget());
         audit(a,"提交采购申请",number("PR",id),"共 "+items.size()+" 项商品；"+input.reason());
@@ -141,7 +141,7 @@ class ProcurementService {
     @Transactional
     public void supplier(Account a,ApiController.SupplierInput s) {
         a.require("BUYER","ADMIN");
-        db.update("INSERT INTO supplier(name,contact,phone) VALUES (?,?,?)",s.name().strip(),s.contact().strip(),s.phone().strip());
+        db.update("INSERT INTO supplier(name,contact,phone,lead_time_days) VALUES (?,?,?,?)",s.name().strip(),s.contact().strip(),s.phone().strip(),s.leadTimeDays());
         audit(a,"新增供应商",s.name(),s.contact());
     }
 
@@ -168,7 +168,7 @@ class ProcurementService {
         var old=one("SELECT * FROM supplier WHERE id=? FOR UPDATE",id);
         requireVersion(old,input.version());
         var s=input.data();
-        db.update("UPDATE supplier SET name=?,contact=?,phone=?,version=version+1 WHERE id=?",s.name().strip(),s.contact().strip(),s.phone().strip(),id);
+        db.update("UPDATE supplier SET name=?,contact=?,phone=?,lead_time_days=?,version=version+1 WHERE id=?",s.name().strip(),s.contact().strip(),s.phone().strip(),s.leadTimeDays(),id);
         audit(a,"编辑供应商",s.name(),"原名称："+old.get("name")+"；联系人："+s.contact()+"；电话："+s.phone());
     }
 
@@ -182,10 +182,11 @@ class ProcurementService {
         var r=input.data();long approver=routing.validate(a,r.approverId());var items=lines.normalize(r);var first=items.get(0);
         var product=one("SELECT * FROM product WHERE id=? FOR UPDATE",first.productId());
         db.update("DELETE FROM request_line WHERE request_id=?",id);
-        db.update("UPDATE purchase_request SET product_id=?,quantity=?,unit_price=?,reason=?,approver_id=?,status='PENDING',lifecycle_state='ACTIVE',reviewer_id=NULL,review_note=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            first.productId(),first.quantity(),product.get("price"),r.reason().strip(),approver,id);
+        BigDecimal budget=old.get("budget") instanceof BigDecimal existing?existing:r.budget();
+        db.update("UPDATE purchase_request SET product_id=?,quantity=?,unit_price=?,reason=?,approver_id=?,budget=?,status='PENDING',lifecycle_state='ACTIVE',reviewer_id=NULL,review_note=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            first.productId(),first.quantity(),product.get("price"),r.reason().strip(),approver,budget,id);
         lines.snapshot(id,items);
-        checkBudget(id,r.budget());
+        checkBudget(id,budget);
         audit(a,old.get("status").equals("REJECTED")?"修改并重新提交":"修改采购申请",old.get("number").toString(),
             "原商品 #"+old.get("product_id")+" × "+old.get("quantity")+"；调整为 "+items.size()+" 项商品");
         routing.notify(a,id,old.get("number").toString(),approver);

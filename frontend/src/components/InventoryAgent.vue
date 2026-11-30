@@ -2,18 +2,22 @@
 import { nextTick,ref } from 'vue'
 import { post,requestTypeLabel,type Product,type RequestType,type RequestItemInput } from '../api'
 
-type Tool='inspect'|'shortages'|'tasks'|'guide'|'plan'
+type Tool='inspect'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'
 type TaskKind='approval'|'purchase'|'receipt'
 type Candidate={id:number;name:string;sku:string}
 type Shortage=Candidate&{stock:number;min_stock:number;unit:string}
 type Task={id:string;number:string;label:string;request_type?:RequestType}
-type PlanRow={productId:number;name:string;sku:string;unit:string;stock:number;minimum:number;inbound:number;pending:number;approved:number;need:number;price:number;quantity:number;cost:number;unfilled:number}
+type PlanRow={productId:number;name:string;sku:string;unit:string;stock:number;minimum:number;inbound:number;pending:number;approved:number;need:number;price:number;quantity:number;cost:number;unfilled:number;leadDays:number;leadDemand:number;historyEvents:number}
 type Plan={tool:'plan';message?:string;budget?:number;spent?:number;remaining?:number;rows?:PlanRow[];scope?:string}
+type Insight={title:string;summary?:string;message?:string;columns?:string[];rows?:Record<string,string|number>[]}
 type Result=
  | {tool:'inspect';product?:Product;facts?:{stock:number;gap:number;inbound:number;pending:number;approved:number;suggested:number;unit:string};candidates?:Candidate[];message?:string}
  | {tool:'shortages';products:Shortage[]}
  | {tool:'tasks';tasks:Partial<Record<TaskKind,Task[]>>}
  | {tool:'guide';title:string;steps:string[]}
+ | ({tool:'forecast'}&Insight)
+ | ({tool:'report'}&Insight)
+ | {tool:'knowledge';status:string;answer:string;sources:{id:string;title:string;source:string;text:string}[]}
  | Plan
 type Answer={status:string;results:Result[];modelStatus?:string}
 const props=defineProps<{canDraft:boolean}>()
@@ -75,6 +79,9 @@ function selectProduct(product:Candidate){
    <button class="btn row-action" :disabled="busy" @click="ask('查看低库存商品','shortages')">低库存商品</button>
    <button class="btn row-action" :disabled="busy" @click="ask('查看我的待办','tasks')">我的待办</button>
    <button class="btn row-action" :disabled="busy" @click="ask('轻舟是做什么的？','guide')">轻舟使用指南</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看未来7天和30天需求预测','forecast')">需求预测</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('生成近7天采购经营周报','report')">经营周报</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('采购制度如何规定审批？','knowledge')">采购知识库</button>
   </div>
   <form class="agent-plan-budget" @submit.prevent="ask('本周补货计划，预算 '+planBudget+' 元','plan')"><label>计划预算（元） <input v-model.number="planBudget" type="number" min="0.01" max="100000000" step="0.01" required/></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></form>
   <p v-if="selected" class="small-copy muted">当前商品：{{selected.name}} · {{selected.sku}}</p>
@@ -110,14 +117,23 @@ function selectProduct(product:Candidate){
        <h3>{{result.title}}</h3>
        <p v-for="step in result.steps" :key="step">{{step}}</p>
       </template>
+      <template v-else-if="result.tool==='knowledge'">
+       <h3>采购知识库</h3><p class="form-hint">{{result.status==='ready'?'根据检索条款生成 · 请核对引用原文':result.status==='not_found'?'未检索到相关条款':'已返回知识库原文摘录'}}</p>
+       <p class="knowledge-answer">{{result.answer}}</p>
+       <details v-for="source in result.sources" :key="source.id" class="knowledge-source"><summary>[{{source.id}}] {{source.source}} · {{source.title}}</summary><p>{{source.text}}</p></details>
+      </template>
+      <template v-else-if="result.tool==='forecast'||result.tool==='report'">
+       <h3>{{result.title}}</h3><p v-if="result.summary">{{result.summary}}</p><p v-if="result.message" class="form-hint">{{result.message}}</p>
+       <div v-if="result.rows?.length&&result.columns" class="agent-insight-table"><table><thead><tr><th v-for="column in result.columns" :key="column">{{column}}</th></tr></thead><tbody><tr v-for="(row,i) in result.rows" :key="i"><td v-for="column in result.columns" :key="column">{{row[column]}}</td></tr></tbody></table></div>
+      </template>
       <template v-else-if="result.tool==='plan'">
        <h3>预算补货计划</h3><p v-if="result.message">{{result.message}}</p>
        <template v-else-if="result.rows">
         <div class="agent-plan-summary"><div><small>预算</small><strong>{{money(result.budget!)}}</strong></div><div><small>预计支出</small><strong>{{money(result.spent!)}}</strong></div><div><small>剩余预算</small><strong>{{money(result.remaining!)}}</strong></div></div>
         <progress class="agent-plan-progress" :value="result.spent" :max="result.budget" aria-label="预算使用进度"/>
-        <p class="small-copy muted">{{result.scope}} 按扣除在途后的安全库存缺口比例从高到低分配预算；待审批和待下单仅供参考。计划按当前库存生成，无到货日期预测。</p>
+        <p class="small-copy muted">{{result.scope}} 按扣除在途后的需求缺口比例分配预算；有需求历史与已登记交期时，额外考虑交货期间预计领用量。待审批和待下单仅供参考；在途数量不代表到货日期。</p>
         <p v-if="!result.rows.length">当前没有需要补货的商品。</p>
-        <div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p>缺口 {{row.need}} {{row.unit}} · 单价 {{money(row.price)}}</p><p><strong>建议采购 {{row.quantity}} {{row.unit}} · {{money(row.cost)}}</strong><span v-if="row.unfilled"> · 未覆盖 {{row.unfilled}} {{row.unit}}</span></p></div>
+        <div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p v-if="row.leadDays>=0">交期 {{row.leadDays}} 天 · {{row.historyEvents?'预计交期领用 '+row.leadDemand+' '+row.unit:'没有近期领用记录'}}</p><p v-else class="muted">无已登记或可见交期，按当前安全库存规划。</p><p>缺口 {{row.need}} {{row.unit}} · 单价 {{money(row.price)}}</p><p><strong>建议采购 {{row.quantity}} {{row.unit}} · {{money(row.cost)}}</strong><span v-if="row.unfilled"> · 未覆盖 {{row.unfilled}} {{row.unit}}</span></p></div>
         <button v-if="props.canDraft&&result.rows.some(r=>r.quantity>0)" class="btn primary" :disabled="busy" @click="fillPlan(result)">确认计划，填写采购申请</button>
         <p class="small-copy muted">确认后进入申请表，选择审批负责人并核对数量与实时价格，再提交审批。</p>
        </template>
@@ -144,5 +160,6 @@ function selectProduct(product:Candidate){
  </div>
 </template>
 <style scoped>
+.knowledge-answer{white-space:pre-line;line-height:1.8}.knowledge-source{padding:10px 0;border-top:1px solid #e4ebf4;font-size:12px}.knowledge-source summary{cursor:pointer;color:#315b9b}.knowledge-source p{margin-top:8px;line-height:1.7}.agent-insight-table{overflow:auto;margin-top:10px}.agent-insight-table table{min-width:450px;width:100%;font-size:12px}.agent-insight-table th,.agent-insight-table td{padding:8px;white-space:nowrap}
 .agent-plan-budget{display:flex;gap:10px;align-items:end;margin:16px 0}.agent-plan-budget label{flex:1;font-size:12px}.agent-plan-budget input{margin-top:6px}.agent-plan-budget button{white-space:nowrap}.agent-plan-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.agent-plan-summary>div{background:#edf3ff;padding:10px;border-radius:8px;min-width:0}.agent-plan-summary small,.agent-plan-summary strong{display:block}.agent-plan-summary strong{margin-top:5px;color:#2a53a0;overflow-wrap:anywhere}.agent-plan-progress{width:100%;accent-color:#3461cf}.agent-plan-row{border-top:1px solid #e4ebf4;padding:12px 0}.agent-plan-row p{margin:5px 0;font-size:12px}
 </style>

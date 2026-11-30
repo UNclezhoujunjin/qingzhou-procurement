@@ -30,6 +30,111 @@ class UsabilityPolishTest {
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
 
+    @Test void deepSeekUsesBoundedJsonResponseAndGuideFailureFallsBack() throws Exception {
+        var uri=java.net.URI.create("https://api.deepseek.com/chat/completions");
+        var deepSeek=new InventoryAssistant(json,"test-key",uri.toString(),"deepseek-flash");
+        var body=json.valueToTree(deepSeek.requestBody(uri,"输出 JSON",Map.of("question","示例")));
+        assertEquals("disabled",body.path("thinking").path("type").asText());
+        assertEquals("json_object",body.path("response_format").path("type").asText());
+        assertEquals(1024,body.path("max_tokens").asInt());
+        var other=java.net.URI.create("https://api.siliconflow.cn/v1/chat/completions");
+        assertFalse(deepSeek.requestBody(other,"输出 JSON",Map.of()).containsKey("thinking"));
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("","","invalid_reply"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var answer=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("采购订单怎么收货？",null,null,null)));
+        assertEquals("fallback",answer.path("status").asText());
+        assertEquals("invalid_reply",answer.path("modelStatus").asText());
+        assertEquals("采购下单与收货",answer.path("results").get(0).path("title").asText());
+    }
+
+    @Test void forecastAndLeadTimePlanUseNetIssuesAndRespectVisibility() throws Exception {
+        db.update("UPDATE product SET stock=min_stock");
+        db.update("UPDATE product SET enabled=FALSE WHERE id<>1");
+        db.update("UPDATE product SET price=10 WHERE id=1");
+        db.update("UPDATE supplier SET lead_time_days=7 WHERE id=(SELECT supplier_id FROM product WHERE id=1)");
+        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type) VALUES (?,1,'OUT',-35,0,'test',1,'ISSUE')",UUID.randomUUID().toString());
+        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type) VALUES (?,1,'IN',5,5,'test',1,'ISSUE_RETURN')",UUID.randomUUID().toString());
+        var insights=new BusinessInsights(writes);
+        var forecast=json.valueToTree(insights.forecast(admin));
+        var row=forecast.path("rows").get(0);
+        assertEquals(7,row.path("未来7天").asInt());
+        assertEquals(30,row.path("未来30天").asInt());
+        assertTrue(insights.forecast(new Account(2,"employee","员工","产品研发部","EMPLOYEE")).containsKey("message"));
+        var agent=new InventoryAgentController(accounts,writes,org.mockito.Mockito.mock(InventoryAssistant.class),inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
+        var answer=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("制定补货计划，预算 100 元",null,null,"plan"))).path("results").get(0);
+        var planned=answer.path("rows").get(0);
+        assertEquals(1,planned.path("productId").asInt());
+        assertEquals(7,planned.path("leadDemand").asInt());
+        assertEquals(7,planned.path("quantity").asInt());
+        assertEquals(70,answer.path("spent").asInt());
+    }
+
+    @Test void knowledgeRetrievalCitesOnlyKnownSourcesAndFallsBackOnInvalidCitation() {
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("{\"answer\":\"需要指定审批负责人。\",\"citations\":[\"KB-02\"]}","","ready"),
+                new InventoryAssistant.Reply("{\"answer\":\"不存在的制度\",\"citations\":[\"KB-99\"]}","","ready"));
+        var knowledge=new ProcurementKnowledge(model,json);
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var response=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("审批规范是什么？",null,null,null)));
+        assertEquals("knowledge",response.path("results").get(0).path("tool").asText());
+        var good=response.path("results").get(0);
+        assertEquals("ready",good.path("status").asText());
+        assertEquals("KB-02",good.path("sources").get(0).path("id").asText());
+        var fallback=json.valueToTree(knowledge.answer("审批规范是什么？",true));
+        assertEquals("fallback",fallback.path("status").asText());
+        assertTrue(fallback.path("answer").asText().contains("KB-02"));
+        assertEquals("not_found",knowledge.answer("火星气候",true).get("status"));
+    }
+
+    @Test void approvalAnalysisChecksPriceBudgetAndOtherVisiblePendingRequests() throws Exception {
+        db.update("UPDATE purchase_request SET approver_id=3,budget=1 WHERE id='demo-request-1'");
+        db.update("UPDATE product SET price=1 WHERE id=1");
+        db.update("UPDATE request_line SET product_id=1 WHERE request_id='demo-request-2'");
+        mvc.perform(get("/api/inventory/agent/approval/demo-request-1").with(user("manager")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.warnings.length()").value(3));
+        mvc.perform(get("/api/inventory/agent/approval/demo-request-1").with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/inventory/agent/approval/demo-request-1").with(user("admin"))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/inventory/agent").with(user("employee")).with(csrf()).contentType("application/json")
+            .content("{\"question\":\"生成周报\",\"tool\":\"report\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.results[0].tool").value("report"));
+    }
+
+    @Test @EnabledIfEnvironmentVariable(named="QINGZHOU_AI_LIVE_EVAL",matches="1")
+    void liveKnowledgeEvaluation() throws Exception {
+        String key=System.getenv("QINGZHOU_AI_API_KEY");
+        assertTrue(key!=null&&!key.isBlank(),"Set QINGZHOU_AI_API_KEY before running the live evaluation");
+        var model=new InventoryAssistant(json,key,System.getenv().getOrDefault("QINGZHOU_AI_ENDPOINT","https://api.deepseek.com/chat/completions"),
+            System.getenv().getOrDefault("QINGZHOU_AI_MODEL","deepseek-flash"));
+        var knowledge=new ProcurementKnowledge(model,json);
+        record Case(String question,String source,String keyword){}
+        var cases=List.of(
+            new Case("审批规范：申请人能否审批自己创建的申请？","KB-02","审批"),
+            new Case("采购制度如何核对预算？","KB-03","预算"),
+            new Case("库存操作手册：什么时候登记入库？","KB-05","收货"),
+            new Case("草稿操作规范：草稿由谁查看？","KB-06","本人"),
+            new Case("供应商交期制度：交期未登记时怎么处理？","KB-07","到货"));
+        int passed=0;
+        for(var c:cases){
+            if(c!=cases.get(0))Thread.sleep(1600);
+            long start=System.nanoTime();
+            var result=json.valueToTree(knowledge.answer(c.question(),true));
+            boolean citation=false;
+            for(var source:result.path("sources"))if(c.source().equals(source.path("id").asText()))citation=true;
+            boolean ok="ready".equals(result.path("status").asText())&&citation&&result.path("answer").asText().contains(c.keyword());
+            if(ok)passed++;
+            System.out.printf("Knowledge evaluation source=%s status=%s citation=%s keyword=%s elapsed_ms=%d %s%n",
+                c.source(),result.path("status").asText(),citation,result.path("answer").asText().contains(c.keyword()),
+                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start),ok?"PASS":"FAIL");
+        }
+        System.out.printf("Knowledge evaluation: %d/%d passed%n",passed,cases.size());
+        assertEquals(cases.size(),passed);
+    }
+
     @Test void budgetPlanUsesVisibleStockAndNeverExceedsBudget() throws Exception {
         db.update("UPDATE product SET stock=min_stock");
         db.update("UPDATE product SET stock=0,min_stock=10,price=20 WHERE id=1");

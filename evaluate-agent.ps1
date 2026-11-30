@@ -13,7 +13,7 @@ try {
     $env:QINGZHOU_AI_LIVE_EVAL = '1'
     $env:QINGZHOU_AI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Model API Key' -AsSecureString)).Password
     if ([string]::IsNullOrWhiteSpace($env:QINGZHOU_AI_API_KEY)) { throw 'API Key is required.' }
-    & mvn.cmd -B -o -f backend/pom.xml -s backend/settings.xml -gs backend/settings.xml "-Dmaven.repo.local=$PWD/.cache/m2" "-DTEST_DB_URL=jdbc:h2:mem:agent-evaluation;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1" "-Dtest=UsabilityPolishTest#liveInventoryAgentEvaluation" test
+    & mvn.cmd -B -o -f backend/pom.xml -s backend/settings.xml -gs backend/settings.xml "-Dmaven.repo.local=$PWD/.cache/m2" "-DTEST_DB_URL=jdbc:h2:mem:agent-evaluation;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1" "-Dtest=UsabilityPolishTest#liveInventoryAgentEvaluation+liveKnowledgeEvaluation" test
     if ($LASTEXITCODE -ne 0) { throw 'Evaluation reported failures. Review the AI evaluation summary above.' }
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
