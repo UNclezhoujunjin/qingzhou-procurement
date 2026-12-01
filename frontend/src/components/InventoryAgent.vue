@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick,onMounted,ref } from 'vue'
-import { api,post,requestTypeLabel,type Product,type RequestType,type RequestItemInput } from '../api'
+import { api,post,requestTypeLabel,type Product,type RequestType,type RequestItemInput,type QuoteComparison as QuoteResult } from '../api'
+import QuoteComparison from './QuoteComparison.vue'
 
-type Tool='inspect'|'catalog'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'|'requests'|'orders'|'suppliers'
+type Tool='inspect'|'catalog'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'|'requests'|'orders'|'suppliers'|'quotes'
 type TaskKind='approval'|'purchase'|'receipt'
 type Candidate={id:number;name:string;sku:string}
 type CatalogItem=Candidate&{category:string;stock:number;min_stock:number;unit:string;price:number;enabled:boolean}
@@ -26,13 +27,14 @@ type Result=
  | {tool:'knowledge';status:string;answer:string;sources:{id:string;title:string;source:string;text:string}[]}
  | {tool:'requests'|'orders';title:string;message?:string;total?:number;amount?:number;rows?:RecordRow[];source?:string;scope?:string;filter?:BusinessFilter}
  | {tool:'suppliers';title:string;message?:string;rows?:SupplierRow[];source?:string;scope?:string;summary?:string;filter?:BusinessFilter}
+ | ({tool:'quotes';title:string;message?:string;candidates?:CatalogItem[]}&Partial<QuoteResult>)
  | Plan
 type Answer={status:string;results:Result[];modelStatus?:string;trace?:Trace[];elapsedMs?:number;modelElapsedMs?:number}
 const props=defineProps<{canDraft:boolean}>()
 const emit=defineEmits<{draft:[product:Product,reason:string];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean]}>()
 const text=ref('')
 const turns=ref<{question:string;answer?:Answer;error?:string}[]>([])
-const selected=ref<Product|null>(null)
+const selected=ref<Candidate|null>(null)
 const previousQuestion=ref('')
 const context=ref<BusinessFilter>()
 const busy=ref(false)
@@ -43,7 +45,7 @@ const budgetCap=ref(100000000)
 onMounted(async()=>{try{const p=await api<{cap?:number;admin_cap?:number}>('/budget-policy');budgetCap.value=p.cap??p.admin_cap??100000000}catch{/* server still validates */}})
 const validBudget=()=>typeof planBudget.value==='number'&&Number.isFinite(planBudget.value)&&planBudget.value>0&&planBudget.value<=100000000&&Math.abs(planBudget.value*100-Math.round(planBudget.value*100))<0.00001
 const money=(n:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(n)
-const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比'}
+const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比',quotes:'报价与历史价格'}
 const states:Record<string,string>={PENDING:'待审批',APPROVED:'待下单',REJECTED:'已驳回',ORDERED:'已下单',RECEIVED:'已收货',OPEN:'待收货',PARTIAL:'部分收货',RETURNED:'已退货',WITHDRAWN:'已撤回',CLOSED:'已关闭',CANCELLED:'已取消',TERMINATED:'已终止'}
 const filterDescription=(f:BusinessFilter)=>[f.query?'关键词：'+f.query:'不限关键词',f.days?'最近 '+f.days+' 天':'不限时间',f.status?states[f.status]||f.status:'全部状态'].join(' · ')
 function clearConversation(){turns.value=[];selected.value=null;previousQuestion.value='';context.value=undefined}
@@ -74,7 +76,7 @@ async function ask(question:string,tool?:Tool,productId=selected.value?.id,query
   if(answer.results.length)previousQuestion.value=content
   if(answer.results.length)context.value=undefined
   for(const result of answer.results){
-   if(result.tool==='inspect'&&result.product)selected.value=result.product
+   if((result.tool==='inspect'||result.tool==='quotes')&&result.product)selected.value=result.product
    if((result.tool==='requests'||result.tool==='orders'||result.tool==='suppliers')&&result.filter)context.value=result.filter
   }
  }catch{
@@ -100,6 +102,7 @@ function selectProduct(product:Candidate){
    <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购申请','requests')">采购记录</button>
    <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购订单','orders')">采购订单</button>
    <button class="btn row-action" :disabled="busy" @click="ask('对比供应商','suppliers')">供应商对比</button>
+   <button class="btn row-action" :disabled="busy" @click="ask(selected?'比较当前商品供应商报价':'比较供应商报价','quotes')">商品报价与价格趋势</button>
    <button class="btn row-action" :disabled="busy" @click="ask('查看低库存商品','shortages')">低库存商品</button>
    <button class="btn row-action" :disabled="busy" @click="ask('查看我的待办','tasks')">我的待办</button>
    <button class="btn row-action" :disabled="busy" @click="ask('轻舟是做什么的？','guide')">轻舟使用指南</button>
@@ -161,6 +164,11 @@ function selectProduct(product:Candidate){
         <p class="small-copy muted">最多展示20笔；汇总包含所有匹配单据的完整金额，不代表实际付款。</p>
         <div class="row-actions"><button class="btn row-action" :disabled="busy" @click="ask('这批总金额是多少',undefined,undefined,result.filter)">这批总金额</button><button v-if="result.tool==='requests'" class="btn row-action" :disabled="busy" @click="ask('其中哪些待审批',undefined,undefined,result.filter)">筛选待审批</button><button v-else class="btn row-action" :disabled="busy" @click="ask('其中哪些待收货',undefined,undefined,result.filter)">筛选待收货</button></div>
        </template>
+      </template>
+      <template v-else-if="result.tool==='quotes'">
+       <h3>{{result.title}}</h3><p v-if="result.message" class="form-hint">{{result.message}}</p>
+       <template v-if="result.candidates"><p>找到多个匹配商品，请选择一件。</p><button v-for="p in result.candidates" :key="p.id" class="agent-catalog-row" :disabled="busy" @click="ask('查看 '+p.sku+' 报价','quotes',p.id)">{{p.name}} · {{p.sku}}</button></template>
+       <QuoteComparison v-if="result.product&&result.quotes" :result="result as QuoteResult"/>
       </template>
       <template v-else-if="result.tool==='suppliers'">
        <h3>{{result.title}}</h3><p v-if="result.message" class="form-hint">{{result.message}}</p>

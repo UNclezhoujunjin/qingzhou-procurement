@@ -1,0 +1,31 @@
+server:
+  address: 127.0.0.1
+  port: ${DEMO_PORT:8081}
+  forward-headers-strategy: framework
+  tomcat:
+    threads:
+      max: 12
+      min-spare: 2
+  servlet:
+    session:
+      timeout: 15m
+      cookie:
+        name: QINGZHOU_DEMO_SESSION
+        secure: ${DEMO_COOKIE_SECURE:true}
+        http-only: true
+        same-site: strict
+spring:
+  datasource:
+    url: jdbc:h2:mem:qingzhou_public_demo;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      maximum-pool-size: 3
+app:
+  demo: true
+  runtime-mode: public-demo
+  backup-dir: ./demo-disabled-backups
+  backup-cron: "-"
+  public-demo-url: ""
+QINGZHOU_AI_API_KEY: ""

@@ -22,11 +22,15 @@ class SecurityConfig {
             .stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("账号不存在"));
     }
 
-    @Bean SecurityFilterChain security(HttpSecurity http) throws Exception {
-        http.authorizeHttpRequests(auth -> auth
-                .requestMatchers("/api/auth/csrf", "/api/auth/config", "/api/auth/login", "/actuator/health", "/error").permitAll()
+    @Bean SecurityFilterChain security(HttpSecurity http,org.springframework.core.env.Environment environment) throws Exception {
+        boolean publicDemo=environment.acceptsProfiles(org.springframework.core.env.Profiles.of("public-demo"));
+        http.authorizeHttpRequests(auth -> {
+            if(publicDemo)auth.requestMatchers(org.springframework.http.HttpMethod.GET,"/api/profile","/api/users","/api/users/*/pending-approvals").authenticated()
+                .requestMatchers("/api/admin/**","/api/profile","/api/profile/**","/api/users","/api/users/**").denyAll();
+            auth.requestMatchers("/api/auth/csrf", "/api/auth/config", "/api/auth/login", "/actuator/health", "/error").permitAll()
                 .requestMatchers("/", "/index.html", "/assets/**", "/favicon.ico").permitAll()
-                .requestMatchers("/api/**").authenticated().anyRequest().denyAll())
+                .requestMatchers("/api/**").authenticated().anyRequest().denyAll();
+        })
             .formLogin(form -> form.loginProcessingUrl("/api/auth/login")
                 .successHandler((req, res, auth) -> { res.setContentType("application/json;charset=UTF-8"); res.getWriter().write("{\"message\":\"登录成功\"}"); })
                 .failureHandler((req, res, error) -> { res.setStatus(401); res.setContentType("application/json;charset=UTF-8"); res.getWriter().write("{\"message\":\"账号或密码不正确\"}"); }))
