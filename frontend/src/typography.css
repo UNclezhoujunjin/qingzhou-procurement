@@ -76,6 +76,8 @@ td small, td .document-number, .document-number { font-size: 12px; color: #65768
 .agent-catalog-row small { font-size: 12px; color: #536981; }
 .agent-body .field-block, .agent-body .form-hint { font-size: 13px; }
 .agent-body .field-block textarea { font-size: 15px; }
+.request-policy-summary { display: block; }
+.request-policy-summary > span { display: block; margin-top: 6px; }
 
 @media (max-width: 720px) {
   .page-heading h1 { font-size: 23px; }

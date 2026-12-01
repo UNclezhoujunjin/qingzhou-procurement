@@ -87,7 +87,7 @@ class BusinessInsights {
     Map<String,Object> approval(Account actor,String id){
         actor.require("ADMIN","MANAGER");
         var req=writes.one(ProcurementService.REQUEST_SELECT+" WHERE r.id=?",id);
-        if(actor.is("MANAGER")&&!actor.department().equals(req.get("department")))throw new BusinessError(403,"只能分析本部门申请");
+        if(actor.is("MANAGER")&&!actor.department().equals(req.get("department"))&&(req.get("approver_id")==null||num(req,"approver_id")!=actor.id()))throw new BusinessError(403,"只能分析本部门或明确指派给自己的申请");
         if(req.get("approver_id")!=null&&num(req,"approver_id")!=actor.id())throw new BusinessError(403,"只能分析自己负责的审批");
         if(num(req,"applicant_id")==actor.id())throw new BusinessError(403,"不能审批自己的申请");
         var lines=writes.db.queryForList("""

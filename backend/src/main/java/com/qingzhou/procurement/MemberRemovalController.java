@@ -28,6 +28,7 @@ class MemberRemovalController {
         if(!member.get("username").equals(input.username().strip()))throw new BusinessError(400,"请输入该成员的登录账号以确认删除");
         long pending=writes.db.queryForObject("SELECT COUNT(*) FROM purchase_request WHERE status='PENDING' AND lifecycle_state='ACTIVE' AND (approver_id=? OR applicant_id=?)",Long.class,id,id);
         if(pending>0)throw new BusinessError(409,"该成员还有 "+pending+" 笔待审批申请（本人提交或负责审批），请先审批、撤回或更换负责人后再删除");
+        if(writes.db.queryForObject("SELECT COUNT(*) FROM request_approval_step s JOIN purchase_request r ON r.id=s.request_id AND r.approval_round=s.round_no WHERE s.approver_id=? AND s.state='WAITING' AND r.status='PENDING' AND r.lifecycle_state='ACTIVE'",Long.class,id)>0)throw new BusinessError(409,"成员仍负责尚未到达的审批节点，请先处理相关申请");
         if(member.get("role").equals("ADMIN")&&writes.db.queryForObject("SELECT COUNT(*) FROM app_user WHERE role='ADMIN' AND enabled=TRUE AND deleted=FALSE AND id<>?",Long.class,id)==0)
             throw new BusinessError(409,"至少需要保留一位启用的管理员");
         writes.db.update("UPDATE app_user SET deleted=TRUE,enabled=FALSE,version=version+1,auth_epoch=auth_epoch+1 WHERE id=?",id);
