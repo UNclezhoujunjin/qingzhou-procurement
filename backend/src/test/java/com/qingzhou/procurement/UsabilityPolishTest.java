@@ -29,6 +29,12 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void lowStockNoticeLinksToExactProduct() {
+        notifications.lowStock(Map.of("id",1L,"name","测试物资","unit","件","min_stock",5),5,4);
+        var notice=db.queryForMap("SELECT target_type,target_id FROM app_notification WHERE user_id=1 AND title='库存低于安全线' AND body LIKE '测试物资%'");
+        assertEquals("inventory",notice.get("target_type"));
+        assertEquals("1",notice.get("target_id"));
+    }
     @Test void warehouseTransferIssueReturnAndCountPreserveInventory() throws Exception {
         db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'WH-EVAL','测试纸','测试','箱',12,2,10,MIN(id) FROM supplier");
         long product=db.queryForObject("SELECT id FROM product WHERE sku='WH-EVAL'",Long.class);
