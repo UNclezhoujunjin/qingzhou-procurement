@@ -142,7 +142,7 @@ class CompleteWorkflowTest {
         assertFalse(db.queryForObject("SELECT password_hash FROM app_user WHERE username=?",String.class,username).contains("NewPassword"));
     }
 
-    private long product(int supplier,int stock){String sku="WF-"+key().replace("-","");procurement.product(admin,new ApiController.ProductInput(sku,"业务验证物资","办公设备","件",BigDecimal.TEN,3,supplier));long id=db.queryForObject("SELECT id FROM product WHERE sku=?",Long.class,sku);db.update("UPDATE product SET stock=? WHERE id=?",stock,id);return id;}
+    private long product(int supplier,int stock){String sku="WF-"+key().replace("-","");procurement.product(admin,new ApiController.ProductInput(sku,"业务验证物资","办公设备","件",BigDecimal.TEN,3,supplier));long id=db.queryForObject("SELECT id FROM product WHERE sku=?",Long.class,sku);db.update("UPDATE product SET stock=? WHERE id=?",stock,id);db.update("UPDATE warehouse_stock SET quantity=? WHERE warehouse_id=1 AND product_id=?",stock,id);return id;}
     private Map<String,Object> order(long p,int quantity){var r=procurement.createRequest(employee,new ApiController.RequestInput(p,quantity,"收货测试"),key());procurement.review(admin,r.get("id").toString(),new ApiController.ReviewInput("APPROVED","",0));return procurement.order(admin,r.get("id").toString());}
     private Map<String,Object> firstLine(String id){return db.queryForMap("SELECT *,quantity-received_quantity+returned_quantity AS remaining FROM order_line WHERE order_id=?",id);}
     private String line(String id){return firstLine(id).get("id").toString();}

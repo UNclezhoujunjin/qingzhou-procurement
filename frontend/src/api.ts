@@ -13,12 +13,12 @@ export interface Order { request_number?:string; request_type?:RequestType; life
 export interface Supplier { product_count:number; id:number; name:string; contact:string; phone:string; version:number; lead_time_days:number|null }
 export interface SupplierQuote {id:number;supplier_id:number;supplier_name:string;unit_price:number;min_quantity:number;lead_days:number;valid_from:string;valid_until:string;note:string;total?:number;enabled?:boolean;version?:number}
 export interface QuoteComparison {product:{id:number;name:string;sku:string;unit:string;price:number;enabled:boolean};quantity:number;days:number;quotes:SupplierQuote[];history:{order_number:string;supplier_name:string;order_date:string;unit_price:number;net_quantity:number}[];historyCount:number;trend:{month:string;netQuantity:number;averagePrice:number}[];historicalAverage:number|null;trendChangePercent?:number;summary:string;source:string}
-export interface Movement { id:string; product_name:string; sku:string; unit:string; type:string; quantity:number; balance:number; reference:string; operator_name:string; created_at:string; business_type:string; returned_quantity:number; remaining:number }
+export interface Movement { id:string; product_name:string; sku:string; unit:string; type:string; quantity:number; balance:number; reference:string; operator_name:string; created_at:string; business_type:string; returned_quantity:number; remaining:number;warehouse_name?:string;warehouse_balance?:number }
 export interface Audit { id:number; actor_name:string; action:string; target:string; detail:string; created_at:string }
 export interface User { id:number; username:string; display_name:string; department:string; role:string; enabled:boolean; version:number }
 export interface Overview { pending:number; amount:number; requests:number; lowStock:number; openOrders:number|null; stockValue:number|null; counts?:{status:string;total:number}[]; categories?:{name:string;amount:number}[] }
 export interface RequestItemInput {productId:number;quantity:number}
-export interface FulfillmentForm {lines:{orderLineId:string;quantity:number}[];reason:string}
+export interface FulfillmentForm {lines:{orderLineId:string;quantity:number}[];reason:string;warehouseId?:number}
 export interface Notice {id:string;title:string;body:string;path:string;target_id?:string;target_type?:string;read_at:string|null;created_at:string}
 export interface Inbox {items:Notice[];total:number;unread:number;page:number;size:number}
 export interface Profile {id:number;username:string;display_name:string;department:string;role:string;email:string;phone:string;version:number;must_change_password?:boolean}
@@ -32,7 +32,7 @@ export async function csrf() {
 }
 export async function api<T>(path:string, options:RequestInit={}):Promise<T> {
   const headers=new Headers(options.headers)
-  if(options.body && !(options.body instanceof URLSearchParams)) headers.set('Content-Type','application/json')
+  if(options.body && !(options.body instanceof URLSearchParams) && !(options.body instanceof FormData)) headers.set('Content-Type','application/json')
   if(options.method && options.method!=='GET') {
     if(!csrfToken) await csrf()
     headers.set('X-CSRF-TOKEN',csrfToken)

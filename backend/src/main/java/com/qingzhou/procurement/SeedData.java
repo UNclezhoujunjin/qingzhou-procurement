@@ -48,9 +48,11 @@ class SeedData implements CommandLineRunner {
         product("OF-004","斑马中性笔 · 12 支装","办公耗材","盒",36,15,62,2);
         product("IT-003","三星 T7 移动固态硬盘 1TB","数码设备","块",699,5,3,3);
         product("OF-005","飞利浦桌面护眼灯","办公设备","盏",299,5,16,1);
-        for (var p : db.queryForList("SELECT id,stock FROM product"))
-            db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id) VALUES (?,?,'OPENING',?,?,?,1)",
-                UUID.randomUUID().toString(),p.get("id"),p.get("stock"),p.get("stock"),"期初建账");
+        for (var p : db.queryForList("SELECT id,stock FROM product")) {
+            db.update("INSERT INTO warehouse_stock(warehouse_id,product_id,quantity) VALUES (1,?,?)",p.get("id"),p.get("stock"));
+            db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,warehouse_balance) VALUES (?,?,'OPENING',?,?,?,1,?)",
+                UUID.randomUUID().toString(),p.get("id"),p.get("stock"),p.get("stock"),"期初建账",p.get("stock"));
+        }
         request("demo-request-1","PR-202610-001",2,1,3,"新增研发工位设备配置","PENDING",-3);
         request("demo-request-2","PR-202610-002",2,3,10,"十一月部门办公耗材补充","PENDING",-2);
         request("demo-request-3","PR-202610-003",6,5,4,"市场团队新增工位","PENDING",-1);

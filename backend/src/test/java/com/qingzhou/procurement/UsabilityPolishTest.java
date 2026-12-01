@@ -29,6 +29,72 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void warehouseTransferIssueReturnAndCountPreserveInventory() throws Exception {
+        db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'WH-EVAL','测试纸','测试','箱',12,2,10,MIN(id) FROM supplier");
+        long product=db.queryForObject("SELECT id FROM product WHERE sku='WH-EVAL'",Long.class);
+        mvc.perform(post("/api/warehouses").with(user("admin")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content("{\"code\":\"TEST-WH\",\"name\":\"测试分仓\"}")).andExpect(status().isOk());
+        long warehouse=db.queryForObject("SELECT id FROM warehouse WHERE code='TEST-WH'",Long.class);
+        String data=json.writeValueAsString(Map.of("productId",product,"fromWarehouseId",1,"toWarehouseId",warehouse,"quantity",4,"reason","分仓补充"));
+        String key=UUID.randomUUID().toString();
+        mvc.perform(post("/api/warehouses/transfers").with(user("employee")).with(csrf()).header("Idempotency-Key",key).contentType("application/json").content(data)).andExpect(status().isForbidden());
+        for(int i=0;i<2;i++)mvc.perform(post("/api/warehouses/transfers").with(user("admin")).with(csrf()).header("Idempotency-Key",key).contentType("application/json").content(data)).andExpect(status().isOk());
+        var inventory=new WarehouseInventory(db);
+        assertEquals(6,inventory.balance(product,1));assertEquals(4,inventory.balance(product,warehouse));
+        assertEquals(10,db.queryForObject("SELECT stock FROM product WHERE id=?",Integer.class,product));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM stock_movement WHERE product_id=? AND business_type IN ('TRANSFER_IN','TRANSFER_OUT')",Integer.class,product));
+        var issued=procurement.issue(admin,new ApiController.IssueInput(product,2,"测试领用",warehouse),UUID.randomUUID().toString());
+        assertEquals(2,inventory.balance(product,warehouse));
+        mvc.perform(post("/api/inventory/issues/"+issued.get("id")+"/return").with(user("admin")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content("{\"quantity\":2,\"reason\":\"测试归还\"}")).andExpect(status().isOk());
+        assertEquals(4,inventory.balance(product,warehouse));
+        int version=db.queryForObject("SELECT stock_version FROM product WHERE id=?",Integer.class,product);
+        String count=json.writeValueAsString(Map.of("warehouseId",warehouse,"reason","分仓盘点","lines",List.of(Map.of("productId",product,"countedQuantity",3,"stockVersion",version))));
+        mvc.perform(post("/api/inventory/counts").with(user("admin")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(count)).andExpect(status().isOk());
+        assertEquals(6,inventory.balance(product,1));assertEquals(3,inventory.balance(product,warehouse));
+        assertEquals(9,db.queryForObject("SELECT stock FROM product WHERE id=?",Integer.class,product));
+        var employee=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of()));
+        var request=procurement.createRequest(employee,new ApiController.RequestInput(product,5,"分仓收货测试",null,admin.id(),"PURCHASE"),UUID.randomUUID().toString());
+        procurement.review(admin,request.get("id").toString(),new ApiController.ReviewInput("APPROVED","",0));
+        var order=procurement.order(admin,request.get("id").toString());
+        String orderId=order.get("id").toString(),line=db.queryForObject("SELECT id FROM order_line WHERE order_id=?",String.class,orderId);
+        var delivery=Map.of("warehouseId",warehouse,"version",0,"reason","分仓收货","lines",List.of(Map.of("orderLineId",line,"quantity",2)));
+        mvc.perform(post("/api/orders/"+orderId+"/receive").with(user("admin")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(json.writeValueAsString(delivery))).andExpect(status().isOk());
+        assertEquals(5,inventory.balance(product,warehouse));
+        int orderVersion=db.queryForObject("SELECT version FROM purchase_order WHERE id=?",Integer.class,orderId);
+        var returned=Map.of("warehouseId",warehouse,"version",orderVersion,"reason","退货","lines",List.of(Map.of("orderLineId",line,"quantity",1)));
+        mvc.perform(post("/api/orders/"+orderId+"/return").with(user("admin")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(json.writeValueAsString(returned))).andExpect(status().isOk());
+        assertEquals(4,inventory.balance(product,warehouse));
+        assertEquals(10,db.queryForObject("SELECT stock FROM product WHERE id=?",Integer.class,product));
+    }
+    @Test void excelTemplatePreviewImportAndExport() throws Exception {
+        byte[] template=mvc.perform(get("/api/excel/template/products").with(user("buyer"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        long supplier=db.queryForObject("SELECT MIN(id) FROM supplier",Long.class);
+        byte[] file;
+        try(var workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(template));var out=new java.io.ByteArrayOutputStream()){
+            var row=workbook.getSheetAt(0).createRow(1);String[] cells={"XLSX-EVAL","测试商品","办公用品","件","12.5","5",String.valueOf(supplier)};
+            for(int i=0;i<cells.length;i++)row.createCell(i).setCellValue(cells[i]);workbook.write(out);file=out.toByteArray();
+        }
+        var upload=new org.springframework.mock.web.MockMultipartFile("file","products.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",file);
+        var result=mvc.perform(multipart("/api/excel/products/preview").file(upload).with(user("buyer")).with(csrf())).andExpect(status().isOk()).andExpect(jsonPath("$.valid").value(true)).andReturn();
+        var rows=json.readTree(result.getResponse().getContentAsByteArray()).get("rows");
+        mvc.perform(post("/api/products/import").with(user("buyer")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(json.writeValueAsString(Map.of("rows",rows)))).andExpect(status().isOk());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM product WHERE sku='XLSX-EVAL'",Integer.class));
+        var report=mvc.perform(get("/api/excel/report/products").with(user("admin"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(report))){
+            assertTrue(java.util.stream.StreamSupport.stream(workbook.getSheetAt(0).spliterator(),false).anyMatch(r->r.getCell(0).getStringCellValue().equals("XLSX-EVAL")));
+        }
+        mvc.perform(get("/api/excel/report/orders").with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(multipart("/api/excel/products/preview").file(upload).with(user("buyer")).with(csrf())).andExpect(status().isOk()).andExpect(jsonPath("$.valid").value(false));
+        byte[] supplierTemplate=mvc.perform(get("/api/excel/template/suppliers").with(user("buyer"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(supplierTemplate));var out=new java.io.ByteArrayOutputStream()){
+            var row=workbook.getSheetAt(0).createRow(1);String[] cells={"测试 Excel 供应商","测试联系人","0123456789","7"};
+            for(int i=0;i<cells.length;i++)row.createCell(i).setCellValue(cells[i]);workbook.write(out);
+            var supplierUpload=new org.springframework.mock.web.MockMultipartFile("file","suppliers.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",out.toByteArray());
+            var supplierResult=mvc.perform(multipart("/api/excel/suppliers/preview").file(supplierUpload).with(user("buyer")).with(csrf())).andExpect(status().isOk()).andExpect(jsonPath("$.valid").value(true)).andReturn();
+            var supplierRows=json.readTree(supplierResult.getResponse().getContentAsByteArray()).get("rows");
+            mvc.perform(post("/api/excel/suppliers/import").with(user("buyer")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(json.writeValueAsString(Map.of("rows",supplierRows)))).andExpect(status().isOk());
+            assertEquals("0123456789",db.queryForObject("SELECT phone FROM supplier WHERE name='测试 Excel 供应商'",String.class));
+        }
+    }
     @Test void quotesCompareActualProductPricesAndRespectScope() throws Exception {
         db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'QUOTE-EVAL','报价测试纸','测试','箱',12,10,0,MIN(id) FROM supplier");
         long product=db.queryForObject("SELECT id FROM product WHERE sku='QUOTE-EVAL'",Long.class);

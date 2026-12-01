@@ -56,8 +56,8 @@ test('profile load failure can retry and version conflict preserves typed input'
  unmount()
 })
 test('stocktake refresh keeps physical count and subsequent selection uses fresh snapshot',async()=>{
- const old={id:1,stock:5,stock_version:1},latest={id:1,stock:8,stock_version:2}
- globalThis.componentApi=async path=>path==='/products'?[latest]:[]
+ const old={id:1,stock:5,stock_version:1},latest={id:1,stock:12,warehouse_quantity:8,stock_version:2}
+ globalThis.componentApi=async path=>path==='/warehouses/1/stock'?[latest]:[]
  const {state:s,unmount}=await mount('StockTools',{products:[old]})
  s.add();s.countLines[0].countedQuantity=4
  await s.reloadCountSnapshot()

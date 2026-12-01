@@ -26,7 +26,9 @@ class FulfillmentService {
         var selected=new TreeMap<String,Integer>();
         if(input!=null)for(var item:input.lines())if(selected.put(item.orderLineId(),item.quantity())!=null)throw new BusinessError(400,"商品明细不能重复");
         String event=UUID.randomUUID().toString();
-        String existing=writes.claim(a,returning?"PURCHASE_RETURN":"RECEIVE_ORDER",key,id+":"+selected+":"+reason,event);
+        long warehouse=WarehouseInventory.location(input==null?null:input.warehouseId());
+        new WarehouseInventory(writes.db).requireWarehouse(warehouse);
+        String existing=writes.claim(a,returning?"PURCHASE_RETURN":"RECEIVE_ORDER",key,id+":"+selected+":"+reason+(warehouse==1?"":":"+warehouse),event);
         if(existing!=null)return writes.one("SELECT * FROM fulfillment_event WHERE id=?",existing);
         var parent=writes.one("SELECT request_id FROM purchase_order WHERE id=?",id);
         // All orders of a request share this lock, keeping its aggregate status correct under concurrency.
@@ -39,14 +41,22 @@ class FulfillmentService {
         if(input==null)for(var line:items){int remaining=((Number)line.get("remaining")).intValue();if(remaining>0)selected.put(line.get("id").toString(),remaining);}
         var known=new HashSet<String>();items.forEach(l->known.add(l.get("id").toString()));
         if(!known.containsAll(selected.keySet()))throw new BusinessError(400,"明细不属于当前订单");
-        writes.db.update("INSERT INTO fulfillment_event(id,order_id,kind,reason,actor_id) VALUES (?,?,?,?,?)",event,id,returning?"PURCHASE_RETURN":"RECEIPT",reason,a.id());
+        writes.db.update("INSERT INTO fulfillment_event(id,order_id,kind,reason,actor_id,warehouse_id) VALUES (?,?,?,?,?,?)",event,id,returning?"PURCHASE_RETURN":"RECEIPT",reason,a.id(),warehouse);
         for(var line:items) {
             String lineId=line.get("id").toString();Integer quantity=selected.get(lineId);if(quantity==null)continue;
             int available=((Number)line.get(returning?"net_received":"remaining")).intValue();
+            if(returning){
+                int warehouseNet=writes.db.queryForObject("SELECT COALESCE(SUM(quantity),0) FROM stock_movement WHERE order_line_id=? AND warehouse_id=? AND business_type IN ('PURCHASE_RECEIPT','PURCHASE_RETURN')",Integer.class,lineId,warehouse);
+                if(warehouse==1){
+                    int recorded=writes.db.queryForObject("SELECT COALESCE(SUM(quantity),0) FROM stock_movement WHERE order_line_id=? AND business_type IN ('PURCHASE_RECEIPT','PURCHASE_RETURN')",Integer.class,lineId);
+                    warehouseNet+=Math.max(0,available-recorded);
+                }
+                available=Math.min(available,warehouseNet);
+            }
             if(quantity<1||quantity>available)throw new BusinessError(409,returning?"退货数量超过该明细的净收货数量":"收货数量超过该明细的待收货数量");
             var p=writes.one("SELECT * FROM product WHERE id=? FOR UPDATE",line.get("product_id"));
             int before=((Number)p.get("stock")).intValue();
-            int after=writes.stock(a,p,returning?-quantity:quantity,returning?"PURCHASE_RETURN":"PURCHASE_RECEIPT",order.get("number").toString(),null,lineId,event);
+            int after=writes.stock(a,p,returning?-quantity:quantity,returning?"PURCHASE_RETURN":"PURCHASE_RECEIPT",order.get("number").toString(),null,lineId,event,warehouse);
             notifications.lowStock(p,before,after);
             writes.db.update("UPDATE order_line SET "+(returning?"returned_quantity":"received_quantity")+"="+(returning?"returned_quantity":"received_quantity")+"+? WHERE id=?",quantity,lineId);
         }
@@ -65,7 +75,7 @@ class FulfillmentService {
     }
     List<Map<String,Object>> history(Account a,String id) {
         a.require("ADMIN","BUYER","WAREHOUSE");writes.one("SELECT id FROM purchase_order WHERE id=?",id);
-        var events=writes.db.queryForList("SELECT e.*,u.display_name AS actor_name FROM fulfillment_event e JOIN app_user u ON u.id=e.actor_id WHERE e.order_id=? ORDER BY e.created_at DESC,e.id",id);
+        var events=writes.db.queryForList("SELECT e.*,u.display_name AS actor_name,w.name AS warehouse_name FROM fulfillment_event e JOIN app_user u ON u.id=e.actor_id JOIN warehouse w ON w.id=e.warehouse_id WHERE e.order_id=? ORDER BY e.created_at DESC,e.id",id);
         for(var e:events)e.put("lines",writes.db.queryForList("SELECT m.quantity,m.balance,l.product_name,l.unit FROM stock_movement m JOIN order_line l ON l.id=m.order_line_id WHERE m.event_id=? ORDER BY l.product_id",e.get("id")));
         return events;
     }
