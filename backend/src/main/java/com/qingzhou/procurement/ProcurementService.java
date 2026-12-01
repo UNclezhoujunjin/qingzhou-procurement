@@ -32,7 +32,7 @@ class ProcurementService {
     List<Map<String,Object>> requests(Account a) {
         List<Map<String,Object>> result;
         if (a.is("EMPLOYEE")) result=db.queryForList(REQUEST_SELECT+" WHERE r.applicant_id=? ORDER BY r.created_at DESC", a.id());
-        else if (a.is("MANAGER")) result=db.queryForList(REQUEST_SELECT+" WHERE u.department=? ORDER BY r.created_at DESC", a.department());
+        else if (a.is("MANAGER")) result=db.queryForList(REQUEST_SELECT+" WHERE (u.department=? OR r.approver_id=? OR EXISTS (SELECT 1 FROM request_approval_step s WHERE s.request_id=r.id AND s.approver_id=? AND s.state IN ('APPROVED','REJECTED'))) ORDER BY r.created_at DESC", a.department(),a.id(),a.id());
         else result=db.queryForList(REQUEST_SELECT+" ORDER BY r.created_at DESC");
         lines.batch(result,false);return result;
     }
@@ -58,6 +58,9 @@ class ProcurementService {
         lines.snapshot(id,items);
         checkBudget(id,input.budget());
         applyBudgetPolicy(a,id,input.budget(),approver,requestType,input.planningDays());
+        var enterprise=new EnterpriseProcurement(db);
+        enterprise.reserve(a,id);
+        enterprise.assign(a,id,approver,routing,Boolean.TRUE.equals(one("SELECT requires_admin_approval FROM purchase_request WHERE id=?",id).get("requires_admin_approval")));
         audit(a,"提交采购申请",number("PR",id),"共 "+items.size()+" 项商品；"+input.reason());
         routing.notify(a,id,number("PR",id),approver);
         return lines.request(one(REQUEST_SELECT+" WHERE r.id=?",id));
@@ -66,13 +69,26 @@ class ProcurementService {
     @Transactional
     public void review(Account a,String id,ApiController.ReviewInput input) {
         a.require("MANAGER","ADMIN");
+        one("SELECT id FROM purchase_request WHERE id=? FOR UPDATE",id);
+        var enterprise=new EnterpriseProcurement(db);
         var r=one(REQUEST_SELECT+" WHERE r.id=?",id);
         if(!r.get("lifecycle_state").equals("ACTIVE"))throw new BusinessError(409,"申请已撤回或结束，请刷新后处理");
         if(r.get("approver_id")!=null&&((Number)r.get("approver_id")).longValue()!=a.id())throw new BusinessError(403,"此申请已指定其他审批负责人");
-        if(Boolean.TRUE.equals(r.get("requires_admin_approval")))a.require("ADMIN");
-        if (a.is("MANAGER") && !a.department().equals(r.get("department"))) throw new BusinessError(403,"只能审批本部门申请");
+        if(enterprise.currentRequiresAdmin(id,Boolean.TRUE.equals(r.get("requires_admin_approval"))))a.require("ADMIN");
+        if (a.is("MANAGER") && !a.department().equals(r.get("department")) && (r.get("approver_id")==null||((Number)r.get("approver_id")).longValue()!=a.id())) throw new BusinessError(403,"只能审批本部门或明确指派给自己的申请");
         if (((Number)r.get("applicant_id")).longValue()==a.id()) throw new BusinessError(403,"不能审批自己的采购申请");
         if (input.decision().equals("REJECTED") && input.note().isBlank()) throw new BusinessError(400,"请填写驳回原因");
+        if(!"PENDING".equals(r.get("status"))||((Number)r.get("version")).intValue()!=input.version())throw new BusinessError(409,"申请内容或状态已变化，请刷新后重新核对再审批");
+        Long next=enterprise.decide(id,((Number)r.get("approval_round")).intValue(),a.id(),input.decision(),input.note().strip());
+        if(next!=null){
+            db.update("UPDATE purchase_request SET approver_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",next,id);
+            notifications.closeApproval(id);
+            var applicant=new Account(((Number)r.get("applicant_id")).longValue(),"",r.get("applicant_name").toString(),r.get("department").toString(),"EMPLOYEE");
+            routing.notify(applicant,id,r.get("number").toString(),next);
+            notifications.user(applicant.id(),"采购申请进入下一审批级别",r.get("number").toString(),"requests");
+            audit(a,"通过当前审批节点",r.get("number").toString(),input.note());
+            return;
+        }
         int changed=db.update("UPDATE purchase_request SET status=?,review_note=?,reviewer_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING' AND version=?",
             input.decision(),input.note().strip(),a.id(),id,input.version());
         if(changed!=1) throw new BusinessError(409,"申请内容或状态已变化，请刷新后重新核对再审批");
@@ -192,6 +208,9 @@ class ProcurementService {
         checkBudget(id,budget);
         applyBudgetPolicy(a,id,budget,approver,Objects.toString(old.get("request_type"),"PURCHASE"),
             r.planningDays()!=null?r.planningDays():old.get("planning_days") instanceof Number n?n.intValue():null);
+        var enterprise=new EnterpriseProcurement(db);
+        enterprise.reserve(a,id);
+        enterprise.assign(a,id,approver,routing,Boolean.TRUE.equals(one("SELECT requires_admin_approval FROM purchase_request WHERE id=?",id).get("requires_admin_approval")));
         audit(a,old.get("status").equals("REJECTED")?"修改并重新提交":"修改采购申请",old.get("number").toString(),
             "原商品 #"+old.get("product_id")+" × "+old.get("quantity")+"；调整为 "+items.size()+" 项商品");
         routing.notify(a,id,old.get("number").toString(),approver);
@@ -225,11 +244,13 @@ class ProcurementService {
         requireVersion(old,input.version());
         if(a.id()==id && (!input.enabled() || !input.role().equals("ADMIN"))) throw new BusinessError(409,"不能停用自己或移除自己的管理员角色");
         String department=input.department().strip();
+        if((!input.enabled()||!input.role().equals("ADMIN"))&&db.queryForObject("SELECT COUNT(*) FROM request_approval_step s JOIN purchase_request r ON r.id=s.request_id AND r.approval_round=s.round_no WHERE s.approver_id=? AND (s.state='WAITING' OR (s.state='PENDING' AND s.step_no>1)) AND r.status='PENDING' AND r.lifecycle_state='ACTIVE'",Long.class,id)>0)
+            throw new BusinessError(409,"成员仍负责未来审批节点，不能停用或降级");
         var affected=db.queryForList("""
             SELECT r.number FROM purchase_request r JOIN app_user u ON u.id=r.applicant_id
             LEFT JOIN app_user approver ON approver.id=r.approver_id
             WHERE r.status='PENDING' AND r.lifecycle_state='ACTIVE' AND (
-              (r.approver_id=? AND (NOT ? OR (?<>'ADMIN' AND (r.requires_admin_approval=TRUE OR ?<>'MANAGER' OR u.department<>?))))
+              (r.approver_id=? AND (NOT ? OR (?<>'ADMIN' AND ((r.requires_admin_approval=TRUE AND NOT EXISTS (SELECT 1 FROM request_approval_step s WHERE s.request_id=r.id AND s.round_no=r.approval_round AND s.state='WAITING')) OR ?<>'MANAGER' OR (u.role<>'ADMIN' AND u.department<>?)))))
               OR (r.applicant_id=? AND approver.role='MANAGER' AND u.department<>? AND approver.department<>?)
             ) ORDER BY r.created_at LIMIT 5
             """,String.class,id,input.enabled(),input.role(),input.role(),department,id,department,department);
@@ -251,8 +272,8 @@ class ProcurementService {
         return db.queryForList("SELECT p.*,s.name AS supplier_name FROM product p JOIN supplier s ON s.id=p.supplier_id ORDER BY p.id");
     }
     Map<String,Object> overview(Account a) {
-        String scope=a.is("EMPLOYEE")?" WHERE r.applicant_id=?":a.is("MANAGER")?" WHERE u.department=?":" WHERE 1=1";
-        Object[] args=a.is("EMPLOYEE")?new Object[]{a.id()}:a.is("MANAGER")?new Object[]{a.department()}:new Object[]{};
+        String scope=a.is("EMPLOYEE")?" WHERE r.applicant_id=?":a.is("MANAGER")?" WHERE (u.department=? OR r.approver_id=? OR EXISTS (SELECT 1 FROM request_approval_step s WHERE s.request_id=r.id AND s.approver_id=? AND s.state IN ('APPROVED','REJECTED')))":" WHERE 1=1";
+        Object[] args=a.is("EMPLOYEE")?new Object[]{a.id()}:a.is("MANAGER")?new Object[]{a.department(),a.id(),a.id()}:new Object[]{};
         String from=" FROM purchase_request r JOIN app_user u ON u.id=r.applicant_id";
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("pending",db.queryForObject("SELECT COUNT(*)"+from+scope+" AND r.status='PENDING' AND r.lifecycle_state='ACTIVE'",Long.class,args));

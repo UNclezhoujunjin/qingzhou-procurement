@@ -277,7 +277,8 @@ class InventoryAgentController {
             return Map.of("tool","plan","message","预算必须大于 0 且不超过 1 亿元。");
         var policyService=new BudgetPolicy(writes.db);
         var policy=policyService.current();var cap=policyService.cap(actor,policy);
-        if(budget.compareTo(cap)>0)return Map.of("tool","plan","message","预算超过当前角色单笔额度 "+cap+" 元，请调整预算。","cap",cap);
+        var departmentAvailable=new EnterpriseProcurement(writes.db).available(actor);
+        BigDecimal effectiveBudget=departmentAvailable==null?budget:budget.min(departmentAvailable);
         int days=BudgetPolicy.days(options!=null&&options.days()!=null?options.days():question.matches(".*(?:30\\s*天|一个月).*")?30:question.matches(".*15\\s*天.*")?15:7);
         String product=options==null?planFilter(question,"商品"):Objects.toString(options.product(),"").strip();
         String category=options==null?planFilter(question,"分类"):Objects.toString(options.category(),"").strip();
@@ -302,7 +303,7 @@ class InventoryAgentController {
             needs.get(((Number)item.product().get("id")).longValue()).doubleValue()/Math.max(1,((Number)item.facts().get("minimum")).doubleValue())).reversed()
             .thenComparingLong(item->((Number)item.product().get("id")).longValue()));
         var rows=new ArrayList<Map<String,Object>>();
-        BigDecimal remaining=budget;
+        BigDecimal remaining=effectiveBudget;
         BigDecimal totalNeedCost=BigDecimal.ZERO;
         var warnings=new ArrayList<String>();
         int covered=0;
@@ -329,13 +330,14 @@ class InventoryAgentController {
                 Map.entry("leadDemand",demand.getOrDefault(id,BusinessInsights.NO_HISTORY).estimate(Math.max(days,p.get("lead_time_days") instanceof Number n?n.intValue():0))),
                 Map.entry("historyEvents",demand.getOrDefault(id,BusinessInsights.NO_HISTORY).events())));
         }
-        BigDecimal spent=budget.subtract(remaining);
+        BigDecimal spent=effectiveBudget.subtract(remaining);
+        if(effectiveBudget.compareTo(budget)<0)warnings.add("部门可用预算仅 "+effectiveBudget+" 元，已按可用额度规划；提交时会重新检查。");
         if(covered>0)warnings.add("有 "+covered+" 项商品存在可见待审批、待下单或在途采购，已先扣减这些数量，避免重复采购；待办并非确定到货。");
         if(totalNeedCost.signum()==0)warnings.add("当前筛选范围内无新增补货需求，无需使用预算。");
         else if(budget.compareTo(totalNeedCost.multiply(new BigDecimal("1.5")))>0)warnings.add("预算明显高于测算需求，建议将预算调整至约 "+totalNeedCost.setScale(2,RoundingMode.HALF_UP)+" 元，而非强行用完预算。");
-        if(spent.compareTo((BigDecimal)policy.get("admin_threshold"))>=0)warnings.add("预计采购金额达到大额审批门槛，提交时必须指定其他管理员审批。");
+        if(spent.compareTo(cap)>0||spent.compareTo((BigDecimal)policy.get("admin_threshold"))>=0)warnings.add("预计采购金额达到升级审批条件，申请可提交，但最终须由其他管理员审批。");
         if(!insights.canForecast(actor))warnings.add("当前角色无需求历史查看权限，仅基于安全库存和可见采购进度规划；提交时会按全局采购覆盖重新校验。");
-        return Map.ofEntries(Map.entry("tool","plan"),Map.entry("budget",budget),Map.entry("spent",spent),Map.entry("remaining",remaining),Map.entry("rows",rows),
+        return Map.ofEntries(Map.entry("tool","plan"),Map.entry("budget",budget),Map.entry("spent",spent),Map.entry("remaining",budget.subtract(spent)),Map.entry("rows",rows),Map.entry("effectiveBudget",effectiveBudget),
             Map.entry("cap",cap),Map.entry("days",days),Map.entry("totalNeedCost",totalNeedCost),Map.entry("warnings",warnings),
             Map.entry("filters",Map.of("product",product,"category",category,"supplier",supplier)),
             Map.entry("scope",actor.is("EMPLOYEE","MANAGER")?"待到货及待办仅统计当前账号可见范围。":"待到货及待办按当前业务权限统计。"));

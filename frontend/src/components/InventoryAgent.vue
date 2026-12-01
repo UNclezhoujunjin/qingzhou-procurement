@@ -41,7 +41,7 @@ const planBudget=ref<number|string>(5000)
 const planOptions=ref({days:7,product:'',category:'',supplier:''})
 const budgetCap=ref(100000000)
 onMounted(async()=>{try{const p=await api<{cap?:number;admin_cap?:number}>('/budget-policy');budgetCap.value=p.cap??p.admin_cap??100000000}catch{/* server still validates */}})
-const validBudget=()=>typeof planBudget.value==='number'&&Number.isFinite(planBudget.value)&&planBudget.value>0&&planBudget.value<=budgetCap.value&&Math.abs(planBudget.value*100-Math.round(planBudget.value*100))<0.00001
+const validBudget=()=>typeof planBudget.value==='number'&&Number.isFinite(planBudget.value)&&planBudget.value>0&&planBudget.value<=100000000&&Math.abs(planBudget.value*100-Math.round(planBudget.value*100))<0.00001
 const money=(n:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(n)
 const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比'}
 const states:Record<string,string>={PENDING:'待审批',APPROVED:'待下单',REJECTED:'已驳回',ORDERED:'已下单',RECEIVED:'已收货',OPEN:'待收货',PARTIAL:'部分收货',RETURNED:'已退货',WITHDRAWN:'已撤回',CLOSED:'已关闭',CANCELLED:'已取消',TERMINATED:'已终止'}
@@ -108,8 +108,8 @@ function selectProduct(product:Candidate){
    <button class="btn row-action" :disabled="busy" @click="ask('采购制度如何规定审批？','knowledge')">采购知识库</button>
   </div>
   <form class="agent-plan-form" @submit.prevent="ask('未来 '+planOptions.days+' 天补货计划，预算 '+planBudget+' 元','plan')">
-   <div class="agent-plan-budget"><label>计划预算（元）<input v-model.number="planBudget" type="number" min="0.01" :max="budgetCap" step="0.01" required/></label><label>采购周期<select v-model.number="planOptions.days"><option :value="7">未来 7 天</option><option :value="15">未来 15 天</option><option :value="30">未来 30 天</option></select></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></div>
-   <p class="small-copy muted">当前角色单笔预算上限 {{money(budgetCap)}}；预算是上限，不是必须花完的金额。</p>
+   <div class="agent-plan-budget"><label>计划预算（元）<input v-model.number="planBudget" type="number" min="0.01" max="100000000" step="0.01" required/></label><label>采购周期<select v-model.number="planOptions.days"><option :value="7">未来 7 天</option><option :value="15">未来 15 天</option><option :value="30">未来 30 天</option></select></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></div>
+   <p class="small-copy muted">角色升级审批参考额度 {{money(budgetCap)}}，不是申请上限；实际采购金额受部门可用预算约束。</p>
    <div class="agent-plan-filters"><label>商品（可选）<input v-model="planOptions.product" maxlength="80" placeholder="例如 办公纸、SKU"/></label><label>分类（可选）<input v-model="planOptions.category" maxlength="80" placeholder="例如 办公耗材"/></label><label>供应商（可选）<input v-model="planOptions.supplier" maxlength="80" placeholder="供应商名称关键词"/></label></div>
   </form>
   <p v-if="selected" class="small-copy muted">当前商品：{{selected.name}} · {{selected.sku}}</p>

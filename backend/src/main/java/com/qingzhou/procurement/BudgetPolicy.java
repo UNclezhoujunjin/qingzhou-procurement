@@ -20,10 +20,11 @@ final class BudgetPolicy {
     boolean validate(Account actor,String id,BigDecimal budget,long approver){
         var policy=current();var cap=cap(actor,policy);
         BigDecimal amount=db.queryForObject("SELECT COALESCE(SUM(quantity*unit_price),0) FROM request_line WHERE request_id=?",BigDecimal.class,id);
-        if(amount.compareTo(cap)>0||budget!=null&&budget.compareTo(cap)>0)
-            throw new BusinessError(400,"申请金额或预算超过当前角色单笔额度 "+cap+" 元");
-        boolean elevated=amount.compareTo((BigDecimal)policy.get("admin_threshold"))>=0;
-        if(elevated)requireAdmin(approver);
+        if(amount.compareTo(new BigDecimal("100000000"))>0)
+            throw new BusinessError(400,"单笔申请金额不得超过系统金额上限1亿元");
+        // Role thresholds escalate approval; they are not spending budgets.
+        boolean elevated=amount.compareTo(cap)>0||amount.compareTo((BigDecimal)policy.get("admin_threshold"))>=0;
+        if(elevated&&new EnterpriseProcurement(db).configured(amount).isEmpty())requireAdmin(approver);
         return elevated;
     }
     void requireAdmin(long approver){

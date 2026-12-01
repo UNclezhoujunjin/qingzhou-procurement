@@ -41,7 +41,7 @@ final class AgentBusinessSearch {
         return true;
     }
     private static String scope(Account a){
-        return a.is("EMPLOYEE")?"仅本人申请":a.is("MANAGER")?"仅本部门申请":"当前角色可见的全部记录";
+        return a.is("EMPLOYEE")?"仅本人申请":a.is("MANAGER")?"本部门及明确指派给本人审批的申请":"当前角色可见的全部记录";
     }
     Map<String,Object> records(Account actor,Filter filter,List<Long> productIds){
         boolean orders=filter.tool().equals("orders");
@@ -57,7 +57,7 @@ final class AgentBusinessSearch {
         var args=new ArrayList<Object>();
         if(!orders){
             if(actor.is("EMPLOYEE")){where+=" AND r.applicant_id=?";args.add(actor.id());}
-            else if(actor.is("MANAGER")){where+=" AND u.department=?";args.add(actor.department());}
+            else if(actor.is("MANAGER")){where+=" AND (u.department=? OR r.approver_id=? OR EXISTS (SELECT 1 FROM request_approval_step s WHERE s.request_id=r.id AND s.approver_id=? AND s.state IN ('APPROVED','REJECTED')))";args.add(actor.department());args.add(actor.id());args.add(actor.id());}
         }
         if(!filter.status().isEmpty()){where+=" AND ("+state+")=?";args.add(filter.status());}
         if(filter.days()>0){var end=LocalDate.now().plusDays(1).atStartOfDay();where+=" AND "+alias+".created_at>=? AND "+alias+".created_at<?";args.add(end.minusDays(filter.days()));args.add(end);}

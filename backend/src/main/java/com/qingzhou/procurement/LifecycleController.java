@@ -18,7 +18,9 @@ class LifecycleController {
     record DraftSubmitInput(@NotNull @Min(0) Integer version){}
     @GetMapping("/requests/{id}") Map<String,Object> request(Authentication auth,@PathVariable String id){
         var a=accounts.current(auth);var row=writes.one(ProcurementService.REQUEST_SELECT+" WHERE r.id=?",id);
-        if(a.is("EMPLOYEE")&&((Number)row.get("applicant_id")).longValue()!=a.id()||a.is("MANAGER")&&!a.department().equals(row.get("department")))throw new BusinessError(404,"申请不存在");
+        if(a.is("EMPLOYEE")&&((Number)row.get("applicant_id")).longValue()!=a.id()||a.is("MANAGER")&&!a.department().equals(row.get("department"))&&
+            (row.get("approver_id")==null||((Number)row.get("approver_id")).longValue()!=a.id())&&writes.db.queryForObject("SELECT COUNT(*) FROM request_approval_step WHERE request_id=? AND approver_id=? AND state IN ('APPROVED','REJECTED')",Long.class,id,a.id())==0)throw new BusinessError(404,"申请不存在");
+        row.put("approval_steps",new EnterpriseProcurement(writes.db).steps(id));
         return lines.request(row);
     }
     @GetMapping("/orders/{id}") Map<String,Object> order(Authentication auth,@PathVariable String id){var a=accounts.current(auth);a.require("ADMIN","BUYER","WAREHOUSE");return lines.order(writes.one(ProcurementService.ORDER_SELECT+" WHERE o.id=?",id));}
@@ -55,6 +57,7 @@ class LifecycleController {
         if(!r.get("status").equals("PENDING")||!r.get("lifecycle_state").equals("ACTIVE"))throw new BusinessError(409,"仅待审批申请可以撤回");
         version(r,input.version());
         writes.db.update("UPDATE purchase_request SET lifecycle_state='WITHDRAWN',version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",id);
+        new EnterpriseProcurement(writes.db).cancel(id);
         notifications.closeApproval(id);
         writes.audit(a,"撤回采购申请",r.get("number").toString(),input.reason());
         return Map.of("id",id,"message","申请已撤回，可以修改后重新提交");
