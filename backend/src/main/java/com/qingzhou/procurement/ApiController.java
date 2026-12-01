@@ -38,7 +38,9 @@ class ApiController {
     record SupplierUpdateInput(@NotNull @Valid SupplierInput data,@NotNull @Min(0) Integer version) {}
     record UserUpdateInput(@NotBlank @Size(max=64) String name,@NotBlank @Size(max=64) String department,
         @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE") String role,@NotNull Boolean enabled,@NotNull @Min(0) Integer version) {}
-    record IssueInput(@Positive long productId,@Min(1) @Max(100000) int quantity,@NotBlank @Size(max=100) String reason) {}
+    record IssueInput(@Positive long productId,@Min(1) @Max(100000) int quantity,@NotBlank @Size(max=100) String reason,@Positive Long warehouseId) {
+        IssueInput(long productId,int quantity,String reason){this(productId,quantity,reason,null);}
+    }
     record ProductInput(@NotBlank @Size(max=40) @Pattern(regexp="[A-Za-z0-9_-]+") String sku,
         @NotBlank @Size(max=120) String name,@NotBlank @Size(max=40) String category,
         @NotBlank @Size(max=16) String unit,@NotNull @DecimalMin("0.01") @DecimalMax("99999999.99") @Digits(integer=8,fraction=2) BigDecimal price,

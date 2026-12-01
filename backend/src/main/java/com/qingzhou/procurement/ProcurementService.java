@@ -134,15 +134,17 @@ class ProcurementService {
     public Map<String,Object> issue(Account a,ApiController.IssueInput input,String key) {
         a.require("WAREHOUSE","ADMIN");
         String id=UUID.randomUUID().toString();
-        String existing=claim(a,"ISSUE",key,input.productId()+":"+input.quantity()+":"+input.reason(),id);
+        long warehouse=WarehouseInventory.location(input.warehouseId());
+        String existing=claim(a,"ISSUE",key,input.productId()+":"+input.quantity()+":"+input.reason()+(warehouse==1?"":":"+warehouse),id);
         if(existing!=null) return one("SELECT * FROM stock_movement WHERE id=?",existing);
         // The predicate and decrement run in one SQL statement under a row lock.
         var before=one("SELECT * FROM product WHERE id=? FOR UPDATE",input.productId());
+        int warehouseBalance=new WarehouseInventory(db).change(before,warehouse,-input.quantity());
         int changed=db.update("UPDATE product SET stock=stock-?,stock_version=stock_version+1 WHERE id=? AND stock>=?",input.quantity(),input.productId(),input.quantity());
         if(changed!=1) throw new BusinessError(409,"可用库存不足或商品不存在，请刷新库存");
         int balance=db.queryForObject("SELECT stock FROM product WHERE id=?",Integer.class,input.productId());
-        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type) VALUES (?,?,'OUT',?,?,?,?,'ISSUE')",
-            id,input.productId(),-input.quantity(),balance,input.reason().strip(),a.id());
+        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type,warehouse_id,warehouse_balance) VALUES (?,?,'OUT',?,?,?,?,'ISSUE',?,?)",
+            id,input.productId(),-input.quantity(),balance,input.reason().strip(),a.id(),warehouse,warehouseBalance);
         audit(a,"领用出库",String.valueOf(input.productId()),input.reason()+"；数量 "+input.quantity()+"，结存 "+balance);
         notifications.lowStock(before,((Number)before.get("stock")).intValue(),balance);
         return one("SELECT * FROM stock_movement WHERE id=?",id);
@@ -154,6 +156,7 @@ class ProcurementService {
         one("SELECT id FROM supplier WHERE id=?",p.supplierId());
         db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,supplier_id) VALUES (?,?,?,?,?,?,?)",
             p.sku().strip(),p.name().strip(),p.category(),p.unit().strip(),p.price(),p.minStock(),p.supplierId());
+        db.update("INSERT INTO warehouse_stock(warehouse_id,product_id,quantity) SELECT 1,id,stock FROM product WHERE sku=?",p.sku().strip());
         audit(a,"新增商品",p.sku(),p.name());
     }
 

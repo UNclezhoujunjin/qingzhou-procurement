@@ -36,12 +36,16 @@ class Writes {
         db.update("INSERT INTO audit_log(actor_id,action,target,detail) VALUES (?,?,?,?)",a.id(),action,target,Notifications.clip(detail,500));
     }
     int stock(Account a,Map<String,Object> p,int delta,String business,String reference,String source,String line,String event) {
+        return stock(a,p,delta,business,reference,source,line,event,1);
+    }
+    int stock(Account a,Map<String,Object> p,int delta,String business,String reference,String source,String line,String event,long warehouse) {
         long product=((Number)p.get("id")).longValue();
+        int warehouseBalance=new WarehouseInventory(db).change(p,warehouse,delta);
         int changed=db.update("UPDATE product SET stock=stock+?,stock_version=stock_version+1 WHERE id=? AND stock+?>=0",delta,product,delta);
         if(changed!=1)throw new BusinessError(409,"库存不足，无法完成本次操作");
         int balance=db.queryForObject("SELECT stock FROM product WHERE id=?",Integer.class,product);
-        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type,source_movement_id,order_line_id,event_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            UUID.randomUUID().toString(),product,delta>0?"IN":"OUT",delta,balance,Notifications.clip(reference,100),a.id(),business,source,line,event);
+        db.update("INSERT INTO stock_movement(id,product_id,type,quantity,balance,reference,operator_id,business_type,source_movement_id,order_line_id,event_id,warehouse_id,warehouse_balance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            UUID.randomUUID().toString(),product,delta>0?"IN":"OUT",delta,balance,Notifications.clip(reference,100),a.id(),business,source,line,event,warehouse,warehouseBalance);
         return balance;
     }
 }

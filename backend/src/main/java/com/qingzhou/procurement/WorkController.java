@@ -16,10 +16,14 @@ class WorkController {
         this.accounts=accounts;this.fulfillment=fulfillment;this.inventory=inventory;this.notifications=notifications;this.people=people;
     }
     record LineQuantity(@NotBlank @Size(max=36) String orderLineId,@Min(1) @Max(100000) int quantity){}
-    record FulfillmentInput(@NotEmpty @Size(max=100) List<@NotNull @Valid LineQuantity> lines,@Size(max=300) String reason,@NotNull @Min(0) Integer version){}
+    record FulfillmentInput(@NotEmpty @Size(max=100) List<@NotNull @Valid LineQuantity> lines,@Size(max=300) String reason,@NotNull @Min(0) Integer version,@Positive Long warehouseId){
+        FulfillmentInput(List<LineQuantity> lines,String reason,Integer version){this(lines,reason,version,null);}
+    }
     record ReturnInput(@Min(1) @Max(100000) int quantity,@NotBlank @Size(max=100) String reason){}
     record CountLineInput(@Positive long productId,@Min(0) @Max(100000000) int countedQuantity,@Min(0) int stockVersion){}
-    record CountInput(@NotEmpty @Size(max=100) List<@NotNull @Valid CountLineInput> lines,@NotBlank @Size(max=300) String reason){}
+    record CountInput(@NotEmpty @Size(max=100) List<@NotNull @Valid CountLineInput> lines,@NotBlank @Size(max=300) String reason,@Positive Long warehouseId){
+        CountInput(List<CountLineInput> lines,String reason){this(lines,reason,null);}
+    }
     record ProfileInput(@NotBlank @Size(max=64) String name,@NotNull @Email @Size(max=160) String email,@NotNull @Size(max=32) String phone,@NotNull @Min(0) Integer version){}
     record PasswordInput(@NotBlank @Size(max=256) String currentPassword,@NotBlank @Size(min=8,max=64) String newPassword){}
 

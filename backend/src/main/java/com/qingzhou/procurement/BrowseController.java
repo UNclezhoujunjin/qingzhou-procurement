@@ -74,9 +74,9 @@ class BrowseController {
         boolean audit=kind.equals("audit");
         if(audit)actor.require("ADMIN");else actor.require("ADMIN","BUYER","WAREHOUSE");
         if(fromDate!=null&&toDate!=null&&fromDate.isAfter(toDate))throw new BusinessError(400,"开始日期不能晚于结束日期");
-        String select=audit?"SELECT h.*,u.display_name AS actor_name":"SELECT h.*,p.name AS product_name,p.sku,p.unit,u.display_name AS operator_name";
+        String select=audit?"SELECT h.*,u.display_name AS actor_name":"SELECT h.*,p.name AS product_name,p.sku,p.unit,u.display_name AS operator_name,w.name AS warehouse_name";
         String from=audit?" FROM audit_log h JOIN app_user u ON u.id=h.actor_id":
-            " FROM stock_movement h JOIN product p ON p.id=h.product_id JOIN app_user u ON u.id=h.operator_id";
+            " FROM stock_movement h JOIN product p ON p.id=h.product_id JOIN app_user u ON u.id=h.operator_id JOIN warehouse w ON w.id=h.warehouse_id";
         String where=" WHERE 1=1";
         var args=new ArrayList<Object>();
         if(fromDate!=null){where+=" AND h.created_at>=?";args.add(fromDate.atStartOfDay());}

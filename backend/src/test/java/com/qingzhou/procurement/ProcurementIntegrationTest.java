@@ -145,6 +145,7 @@ class ProcurementIntegrationTest {
         service.product(admin,new ApiController.ProductInput(sku,"测试物资","测试分类","件",new BigDecimal("10.00"),1,1));
         long id=db.queryForObject("SELECT id FROM product WHERE sku=?",Long.class,sku);
         db.update("UPDATE product SET stock=? WHERE id=?",stock,id);
+        db.update("UPDATE warehouse_stock SET quantity=? WHERE warehouse_id=1 AND product_id=?",stock,id);
         return id;
     }
 }
