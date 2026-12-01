@@ -43,7 +43,7 @@ class BrowseController {
         }else if(kind.equals("requests")){
             select=ProcurementService.REQUEST_SELECT.substring(0,ProcurementService.REQUEST_SELECT.indexOf("FROM purchase_request"));
             from=" FROM purchase_request r JOIN product p ON p.id=r.product_id JOIN app_user u ON u.id=r.applicant_id";
-            if(a.is("EMPLOYEE")){scope+=" AND r.applicant_id=?";base.add(a.id());}else if(a.is("MANAGER")){scope+=" AND u.department=?";base.add(a.department());}
+            if(a.is("EMPLOYEE")){scope+=" AND r.applicant_id=?";base.add(a.id());}else if(a.is("MANAGER")){scope+=" AND (u.department=? OR r.approver_id=? OR EXISTS (SELECT 1 FROM request_approval_step s WHERE s.request_id=r.id AND s.approver_id=? AND s.state IN ('APPROVED','REJECTED')))";base.add(a.department());base.add(a.id());base.add(a.id());}
             if(!status.equals("ALL")){filter+=" AND (CASE WHEN r.lifecycle_state=\'ACTIVE\' THEN r.status ELSE r.lifecycle_state END)=?";params.add(status);}
             if(!q.isBlank()){filter+=" AND (LOWER(r.number) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.department) LIKE ? ESCAPE '!' OR LOWER(r.reason) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM request_line l WHERE l.request_id=r.id AND (LOWER(l.product_name) LIKE ? ESCAPE '!' OR LOWER(l.sku) LIKE ? ESCAPE '!')))";for(int i=0;i<6;i++)params.add(pattern(q));}
         }else if(kind.equals("orders")){

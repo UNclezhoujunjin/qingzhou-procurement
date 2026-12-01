@@ -29,6 +29,78 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void administratorCanRequestWithIndependentSupervisorAndSelfRuleReplacement() throws Exception {
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
+        var adminActor=accounts.current(auth);
+        var manager=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("manager","",List.of()));
+        db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'ADMIN-REQUEST-TEST','管理员采购测试','测试','件',10,10,0,MIN(id) FROM supplier");
+        long product=db.queryForObject("SELECT id FROM product WHERE sku='ADMIN-REQUEST-TEST'",Long.class);
+        var low=procurement.createRequest(adminActor,new ApiController.RequestInput(product,1,"管理员日常采购",null,manager.id(),"PURCHASE"),UUID.randomUUID().toString());
+        String id=low.get("id").toString();
+        mvc.perform(get("/api/requests/"+id).with(user("manager"))).andExpect(status().isOk());
+        mvc.perform(get("/api/requests/"+id).with(user("employee"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/work-queue").with(user("manager"))).andExpect(status().isOk());
+        procurement.review(manager,id,new ApiController.ReviewInput("APPROVED","独立审查",0));
+        assertEquals("APPROVED",db.queryForObject("SELECT status FROM purchase_request WHERE id=?",String.class,id));
+        db.update("INSERT INTO app_user(username,password_hash,display_name,department,role,enabled) SELECT 'admin_backup_test',password_hash,'候补管理员','管理中心','ADMIN',TRUE FROM app_user WHERE id=?",adminActor.id());
+        db.update("INSERT INTO approval_rule(min_amount,approver_ids) VALUES (0,?)",String.valueOf(adminActor.id()));
+        var multi=procurement.createRequest(adminActor,new ApiController.RequestInput(product,1,"管理员多级审批",null,manager.id(),"PURCHASE"),UUID.randomUUID().toString());
+        String multiId=multi.get("id").toString();
+        var steps=new EnterpriseProcurement(db).steps(multiId);
+        assertEquals(2,steps.size());
+        assertNotEquals(adminActor.id(),((Number)steps.get(1).get("approver_id")).longValue());
+        procurement.review(manager,multiId,new ApiController.ReviewInput("APPROVED","首级通过",0));
+        assertEquals("PENDING",db.queryForObject("SELECT status FROM purchase_request WHERE id=?",String.class,multiId));
+        long backupId=((Number)steps.get(1).get("approver_id")).longValue();
+        String backupName=db.queryForObject("SELECT username FROM app_user WHERE id=?",String.class,backupId);
+        var backup=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated(backupName,"",List.of()));
+        procurement.review(backup,multiId,new ApiController.ReviewInput("APPROVED","独立终审",1));
+        assertEquals("APPROVED",db.queryForObject("SELECT status FROM purchase_request WHERE id=?",String.class,multiId));
+    }
+
+    @Test void enterpriseApprovalAndBudgetReservationFollowBusinessLifecycle() throws Exception {
+        var e=new EnterpriseProcurement(db);
+        var employee=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of()));
+        var manager=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("manager","",List.of()));
+        var adminActor=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of()));
+        String ruleJson="[{\"minAmount\":0,\"approverIds\":["+adminActor.id()+"]}]";
+        mvc.perform(put("/api/enterprise/rules").with(user("employee")).with(csrf()).contentType("application/json").content(ruleJson)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/enterprise/rules").with(user("admin")).with(csrf()).contentType("application/json").content(ruleJson)).andExpect(status().isOk());
+        db.update("UPDATE procurement_budget_policy SET employee_cap=50,admin_threshold=1000 WHERE id=1");
+        var start=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).withDayOfMonth(1);
+        var initial=e.usage(employee.department(),start,"MONTH","");
+        var initialTotal=initial.reserved().add(initial.executed());
+        String budgetJson=json.writeValueAsString(Map.of("department",employee.department(),"periodStart",start.toString(),"periodKind","MONTH","amount",initialTotal.add(java.math.BigDecimal.valueOf(100))));
+        mvc.perform(put("/api/enterprise/budgets").with(user("admin")).with(csrf()).contentType("application/json").content(budgetJson)).andExpect(status().isOk());
+        mvc.perform(get("/api/enterprise/budgets").with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/enterprise/budgets").with(user("manager"))).andExpect(status().isOk()).andExpect(jsonPath("$[0].department").value(employee.department()));
+        db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'ENTERPRISE-TEST','审批预算测试','测试','件',10,10,0,MIN(id) FROM supplier");
+        long product=db.queryForObject("SELECT id FROM product WHERE sku='ENTERPRISE-TEST'",Long.class);
+        var request=procurement.createRequest(employee,new ApiController.RequestInput(product,6,"逐级审批",null,manager.id(),"PURCHASE"),UUID.randomUUID().toString());
+        assertEquals(true,request.get("requires_admin_approval"));
+        String id=request.get("id").toString();
+        assertEquals(2,e.steps(id).size());
+        assertEquals(0,e.usage(employee.department(),start,"MONTH","").reserved().compareTo(initial.reserved().add(java.math.BigDecimal.valueOf(60))));
+        procurement.review(manager,id,new ApiController.ReviewInput("APPROVED","同意",0));
+        assertEquals("PENDING",db.queryForObject("SELECT status FROM purchase_request WHERE id=?",String.class,id));
+        assertEquals(adminActor.id(),db.queryForObject("SELECT approver_id FROM purchase_request WHERE id=?",Long.class,id));
+        procurement.review(adminActor,id,new ApiController.ReviewInput("APPROVED","同意",1));
+        assertEquals("APPROVED",db.queryForObject("SELECT status FROM purchase_request WHERE id=?",String.class,id));
+        assertTrue(e.steps(id).stream().allMatch(s->"APPROVED".equals(s.get("state"))));
+        var order=procurement.order(adminActor,id);
+        assertEquals(0,e.usage(employee.department(),start,"MONTH","").reserved().compareTo(initial.reserved().add(java.math.BigDecimal.valueOf(60))));
+        procurement.receive(adminActor,order.get("id").toString());
+        var afterReceipt=e.usage(employee.department(),start,"MONTH","");
+        assertEquals(0,afterReceipt.reserved().compareTo(initial.reserved()));
+        assertEquals(0,afterReceipt.executed().compareTo(initial.executed().add(java.math.BigDecimal.valueOf(60))));
+        mvc.perform(get("/api/enterprise/available").with(user("employee"))).andExpect(status().isOk()).andExpect(jsonPath("$.available").value(40));
+        var agent=new InventoryAgentController(accounts,writes,org.mockito.Mockito.mock(InventoryAssistant.class),inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of());
+        var plan=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("生成补货计划预算100元",null,null,"plan",null,new InventoryAgentController.PlanOptions(7,"ENTERPRISE-TEST","","")))).path("results").get(0);
+        assertEquals(40,plan.path("effectiveBudget").asInt());
+        assertTrue(plan.path("spent").asInt()<=40);
+        assertThrows(BusinessError.class,()->procurement.createRequest(employee,new ApiController.RequestInput(product,5,"超部门预算",null,manager.id(),"PURCHASE"),UUID.randomUUID().toString()));
+    }
 
     @Test void deepSeekUsesBoundedJsonResponseAndGuideFailureFallsBack() throws Exception {
         var uri=java.net.URI.create("https://api.deepseek.com/chat/completions");
@@ -189,8 +261,10 @@ class UsabilityPolishTest {
         var covered=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("生成补货计划预算100元",null,null,"plan",null,options))).path("results").path(0);
         assertEquals(40,covered.path("totalNeedCost").asInt());
         assertTrue(covered.path("warnings").toString().contains("重复采购"));
+        var elevated=procurement.createRequest(employee,new ApiController.RequestInput(id,11,"超角色额度升级审批",null,1L,"PURCHASE"),UUID.randomUUID().toString());
+        assertEquals(true,elevated.get("requires_admin_approval"));
+        assertEquals("PENDING",elevated.get("status"));
         assertThrows(BusinessError.class,()->procurement.createRequest(employee2,new ApiController.RequestInput(id,5,"重复补货",null,1L,"RESTOCK"),UUID.randomUUID().toString()));
-        assertThrows(BusinessError.class,()->procurement.createRequest(employee,new ApiController.RequestInput(id,11,"超限",null,1L,"PURCHASE"),UUID.randomUUID().toString()));
         assertThrows(BusinessError.class,()->procurement.createRequest(employee,new ApiController.RequestInput(id,5,"大额审批",null,3L,"PURCHASE"),UUID.randomUUID().toString()));
     }
 

@@ -29,7 +29,7 @@ class WorkQueueController {
         if(actor.is("ADMIN")||actor.is("MANAGER")){
             String approval=" AND r.status='PENDING' AND r.applicant_id<>? AND (r.approver_id IS NULL OR r.approver_id=?)";
             tasks.put("approval",actor.is("MANAGER")
-                ?db.queryForList(requests+approval+" AND u.department=?"+oldest,actor.id(),actor.id(),actor.department(),offset)
+                ?db.queryForList(requests+approval+" AND (u.department=? OR r.approver_id=?)"+oldest,actor.id(),actor.id(),actor.department(),actor.id(),offset)
                 :db.queryForList(requests+approval+oldest,actor.id(),actor.id(),offset));
         }
         if(actor.is("ADMIN")||actor.is("BUYER"))
