@@ -29,6 +29,35 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void quotesCompareActualProductPricesAndRespectScope() throws Exception {
+        db.update("INSERT INTO product(sku,name,category,unit,price,min_stock,stock,supplier_id) SELECT 'QUOTE-EVAL','报价测试纸','测试','箱',12,10,0,MIN(id) FROM supplier");
+        long product=db.queryForObject("SELECT id FROM product WHERE sku='QUOTE-EVAL'",Long.class);
+        var suppliers=db.queryForList("SELECT id FROM supplier ORDER BY id LIMIT 2",Long.class);
+        var now=SupplierQuotes.today();
+        String payload=json.writeValueAsString(Map.of("productId",product,"supplierId",suppliers.get(0),"unitPrice",10,"minQuantity",1,"leadDays",5,"validFrom",now.toString(),"validUntil",now.plusDays(5).toString(),"note","测试报价"));
+        mvc.perform(post("/api/quotes").with(user("employee")).with(csrf()).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(payload)).andExpect(status().isForbidden());
+        String key=UUID.randomUUID().toString();
+        for(int i=0;i<2;i++)mvc.perform(post("/api/quotes").with(user("buyer")).with(csrf()).header("Idempotency-Key",key).contentType("application/json").content(payload)).andExpect(status().isOk());
+        db.update("INSERT INTO supplier_quote(product_id,supplier_id,unit_price,min_quantity,lead_days,valid_from,valid_until,created_by) VALUES (?,?,8,10,9,?,?,1)",product,suppliers.get(1),now.minusDays(1),now.plusDays(1));
+        db.update("INSERT INTO supplier_quote(product_id,supplier_id,unit_price,min_quantity,lead_days,valid_from,valid_until,created_by) VALUES (?,?,1,1,2,?,?,1)",product,suppliers.get(1),now.minusDays(3),now.minusDays(1));
+        var employee=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("employee","",List.of()));
+        var adminActor=accounts.current(org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of()));
+        var request=procurement.createRequest(employee,new ApiController.RequestInput(product,2,"报价历史价格测试",null,adminActor.id(),"PURCHASE"),UUID.randomUUID().toString());
+        procurement.review(adminActor,request.get("id").toString(),new ApiController.ReviewInput("APPROVED","",0));
+        var order=procurement.order(adminActor,request.get("id").toString());
+        procurement.receive(adminActor,order.get("id").toString());
+        mvc.perform(get("/api/quotes/compare").param("productId",String.valueOf(product)).with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/quotes/compare").param("productId",String.valueOf(product)).param("quantity","2").with(user("buyer")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.quotes.length()").value(1)).andExpect(jsonPath("$.quotes[0].unit_price").value(10)).andExpect(jsonPath("$.historicalAverage").value(12));
+        mvc.perform(get("/api/quotes/compare").param("productId",String.valueOf(product)).param("quantity","10").with(user("admin")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.quotes.length()").value(2)).andExpect(jsonPath("$.quotes[0].unit_price").value(8)).andExpect(jsonPath("$.quotes[0].total").value(80));
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap())).thenReturn(new InventoryAssistant.Reply("{\"actions\":[{\"tool\":\"quotes\",\"query\":\"QUOTE-EVAL\"}]}","","ready"));
+        var agent=new InventoryAgentController(accounts,writes,model,inventory,queue,json);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
+        var result=json.valueToTree(agent.ask(auth,new InventoryAgentController.Input("比较 QUOTE-EVAL 的供应商报价，采购数量10",null,null,null))).path("results").get(0);
+        assertEquals("quotes",result.path("tool").asText());assertEquals(8,result.path("quotes").get(0).path("unit_price").asInt());
+    }
     @Test void administratorCanRequestWithIndependentSupervisorAndSelfRuleReplacement() throws Exception {
         var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
         var adminActor=accounts.current(auth);
@@ -447,13 +476,16 @@ class UsabilityPolishTest {
         scenarios.add(new Scenario("history-2","查看采购订单记录","orders",null,null,result->result.has("message")&&!result.has("rows")));
         scenarios.add(new Scenario("supplier-denied","对比供应商登记交期和历史订单","suppliers",null,null,result->result.has("message")&&!result.has("rows")));
         scenarios.add(new Scenario("supplier-admin","对比供应商登记交期和历史订单","suppliers",null,null,result->result.path("rows").size()==3&&result.has("summary")));
+        var day=SupplierQuotes.today();
+        db.update("INSERT INTO supplier_quote(product_id,supplier_id,unit_price,min_quantity,lead_days,valid_from,valid_until,created_by) SELECT id,supplier_id,1,1,7,?,?,1 FROM product WHERE sku='EVAL-FOLDER-A'",day,day.plusDays(5));
+        scenarios.add(new Scenario("quote-admin","比较 EVAL-FOLDER-A 的供应商报价","quotes",null,null,result->result.path("quotes").size()==1&&result.path("quotes").get(0).path("unit_price").asInt()==1));
         var failures=new ArrayList<String>();
         var latencies=new ArrayList<Long>();
         int toolCorrect=0,businessCorrect=0,modelSuccess=0,fallbackCount=0;
         for(var scenario:scenarios){
             if(scenario!=scenarios.get(0))Thread.sleep(1600);
             long start=System.nanoTime();
-            var scenarioAuth=scenario.id().equals("supplier-admin")?
+            var scenarioAuth=Set.of("supplier-admin","quote-admin").contains(scenario.id())?
                 org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of()):auth;
             var response=json.valueToTree(agent.ask(scenarioAuth,new InventoryAgentController.Input(scenario.question(),scenario.selected(),scenario.previous(),null)));
             long milliseconds=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);

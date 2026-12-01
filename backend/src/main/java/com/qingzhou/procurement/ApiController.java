@@ -53,7 +53,18 @@ class ApiController {
         @NotBlank @Size(min=8,max=64) String password) {}
 
     @GetMapping("/auth/csrf") Map<String,String> csrf(CsrfToken token) { return Map.of("token",token.getToken(),"headerName",token.getHeaderName()); }
-    @GetMapping("/auth/config") Map<String,Object> config() { return Map.of("demo",demo,"runtimeMode",runtimeMode,"application","qingzhou-procurement"); }
+    @org.springframework.beans.factory.annotation.Value("${app.public-demo-url:}") private String publicDemoUrl;
+    @GetMapping("/auth/config") Map<String,Object> config() { return Map.of("demo",demo,"runtimeMode",runtimeMode,"application","qingzhou-procurement","publicDemoUrl",safeDemoUrl()); }
+    private String safeDemoUrl(){
+        if("public-demo".equals(runtimeMode)||publicDemoUrl.isBlank())return "";
+        try{
+            var uri=java.net.URI.create(publicDemoUrl);
+            if(uri.getHost()==null||uri.getUserInfo()!=null||uri.getFragment()!=null)return "";
+            if("https".equalsIgnoreCase(uri.getScheme()))return uri.toString();
+            if(demo&&"http".equalsIgnoreCase(uri.getScheme())&&java.util.Set.of("127.0.0.1","localhost").contains(uri.getHost())&&uri.getPort()==5180)return uri.toString();
+        }catch(IllegalArgumentException ignored){}
+        return "";
+    }
     @GetMapping("/auth/me") Account me(Authentication auth) { return accounts.current(auth); }
     @GetMapping("/overview") Map<String,Object> overview(Authentication auth) { return service.overview(accounts.current(auth)); }
     @GetMapping("/products") List<Map<String,Object>> products() { return service.products(); }

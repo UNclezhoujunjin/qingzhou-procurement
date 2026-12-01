@@ -27,6 +27,7 @@ class InventoryAgentController {
         requests：检索采购申请及金额，query 为商品名、SKU、申请编号或部门；不限关键词则留空。
         orders：检索采购订单及金额，query 为商品名、SKU、订单编号或供应商；不限关键词则留空。
         suppliers：对比供应商登记交期、历史订单、金额和收货情况，query 为供应商名称（多个用逗号分隔），全部供应商留空。
+        quotes：比较某商品的有效供应商报价及历史采购成交价。query 必须填商品名称或 SKU（不含数量或日期）。例如“比较办公纸的供应商报价”使用 quotes/办公纸；“A4纸最近90天采购价格趋势”使用 quotes/A4纸。
         例如“近30天有哪些采购订单”使用 orders/空字符串；“查办公纸的采购申请”使用 requests/办公纸；“对比供应商”使用 suppliers/空字符串。
         根据上下文追问“这批总金额”“其中哪些待审批”沿用上次查询工具，query 留空，避免重复解释。
         比较多个明确商品时，分别调用 inspect；商品关键词保留规格，后端能识别常见别名。
@@ -77,7 +78,7 @@ class InventoryAgentController {
     }
 
     record Input(@NotBlank @Size(max=300) String question,@Positive Long productId,
-        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|catalog|shortages|tasks|guide|plan|forecast|report|knowledge|requests|orders|suppliers") String tool,
+        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|catalog|shortages|tasks|guide|plan|forecast|report|knowledge|requests|orders|suppliers|quotes") String tool,
         AgentBusinessSearch.Filter context,@Valid PlanOptions planOptions){
         Input(String question,Long productId,String previousQuestion,String tool,AgentBusinessSearch.Filter context){this(question,productId,previousQuestion,tool,context,null);}
         Input(String question,Long productId,String previousQuestion,String tool){this(question,productId,previousQuestion,tool,null);}
@@ -162,6 +163,7 @@ class InventoryAgentController {
                     results.add(business.records(actor,filter,candidates.stream().limit(200).map(p->((Number)p.get("id")).longValue()).toList()));
                 }
                 case "suppliers" -> results.add(business.suppliers(actor,AgentBusinessSearch.filter(action.tool(),action.query(),input.question(),input.context())));
+                case "quotes" -> results.add(quotes(actor,input.productId(),action.query(),input.question()));
                 case "guide" -> results.add(guide(actor,action.query()));
                 case "plan" -> results.add(plan(actor,input.question(),input.planOptions()));
                 case "forecast" -> results.add(insights.forecast(actor));
@@ -195,7 +197,7 @@ class InventoryAgentController {
     private static Map<String,Object> trace(String tool,String query,Map<String,Object> result,long ms){
         if(result.get("filter") instanceof AgentBusinessSearch.Filter f)query=f.query();
         var count=result.get("total");
-        if(count==null)for(String key:List.of("rows","products","candidates","sources"))if(result.get(key) instanceof Collection<?> c){count=c.size();break;}
+        if(count==null)for(String key:List.of("rows","products","candidates","sources","quotes"))if(result.get(key) instanceof Collection<?> c){count=c.size();break;}
         if(count==null&&result.containsKey("product"))count=1;
         return Map.of("tool",tool,"query",query,"source",Objects.toString(result.get("source"),"系统业务工具"),
             "status",result.containsKey("message")?"notice":"completed","count",count==null?"—":count,"elapsedMs",ms);
@@ -228,6 +230,8 @@ class InventoryAgentController {
             default -> "";
         };
         if(!guideTopic.isEmpty())return List.of(new Action("guide",guideTopic));
+        String quoteTerm=quoteTerm(q);
+        if(!quoteTerm.isBlank()&&!search(quoteTerm,false).isEmpty())return List.of(new Action("quotes",quoteTerm));
         if(q.matches("^(?:查看|查询|列出|对比|比较)?(?:全部|所有)?供应商(?:对比)?$"))return List.of(new Action("suppliers",""));
         if(q.matches("^(?:查看|查询|列出)?(?:近[0-9]+天|本周)?(?:全部|所有|我的)?(?:采购申请|采购记录)$"))return List.of(new Action("requests",""));
         if(q.matches("^(?:查看|查询|列出)?(?:近[0-9]+天|本周)?(?:全部|所有)?采购订单$"))return List.of(new Action("orders",""));
@@ -259,7 +263,7 @@ class InventoryAgentController {
             var queryNode=node.path("query");
             if(!queryNode.isMissingNode()&&!queryNode.isTextual())continue;
             String query=queryNode.asText().strip();
-            if(Set.of("inspect","catalog","shortages","tasks","guide","plan","forecast","report","knowledge","requests","orders","suppliers").contains(tool)&&query.length()<=80)
+            if(Set.of("inspect","catalog","shortages","tasks","guide","plan","forecast","report","knowledge","requests","orders","suppliers","quotes").contains(tool)&&query.length()<=80)
                 actions.add(new Action(tool,query));
             if(actions.size()==3)break;
         }
@@ -345,6 +349,31 @@ class InventoryAgentController {
     private static String planFilter(String question,String name){
         var match=java.util.regex.Pattern.compile(name+"[：:]\\s*([^，,；;。！？]{1,80})").matcher(question);
         return match.find()?match.group(1).strip():"";
+    }
+    private static String quoteTerm(String question){
+        if(question.matches("^(?:比较|对比|查询|查看)?(?:当前商品|这个商品|刚才的商品)?(?:供应商报价|历史采购价格|采购价格趋势)[？?。！!]*$"))return "";
+        var m=java.util.regex.Pattern.compile("^(?:帮我)?(?:比较|对比|查询|查看|查一下)?\\s*(.{1,80}?)(?:的)?(?:供应商报价|历史采购价格|采购价格趋势|历史成交价)[？?。！!]*$").matcher(question.strip());
+        return m.matches()?m.group(1).replaceFirst("(?:最近|过去|近)?(?:30|90|365)\\s*天$","").strip():"";
+    }
+    private Map<String,Object> quotes(Account actor,Long selected,String query,String question){
+        if(!actor.is("ADMIN","BUYER"))return Map.of("tool","quotes","title","供应商报价比较","message","报价及历史成交价格仅向管理员和采购角色开放。");
+        if(query.isBlank())query=quoteTerm(question);
+        if(!query.isBlank()){
+            var candidates=search(query,false);
+            if(candidates.isEmpty())return Map.of("tool","quotes","title","供应商报价比较","message","未匹配商品，请使用商品名称或SKU。");
+            String term=normalized(query);
+            var exact=candidates.stream().filter(p->normalized(p.get("name").toString()).equals(term)||normalized(p.get("sku").toString()).equals(term)).toList();
+            if(exact.size()==1)candidates=exact;
+            if(candidates.size()!=1)return Map.of("tool","quotes","title","供应商报价比较","candidates",candidates.stream().limit(20).toList(),"source","商品目录");
+            selected=((Number)candidates.get(0).get("id")).longValue();
+        }
+        if(selected==null)return Map.of("tool","quotes","title","供应商报价比较","message","请先指定商品，或输入「比较办公纸的供应商报价」。");
+        int days=question.matches(".*(?:365\\s*天|一年|12个月).*")?365:question.matches(".*(?:30\\s*天|一个月).*")?30:90;
+        int quantity=1;
+        var m=java.util.regex.Pattern.compile("(?:数量|采购量|采购数量)[：:]?\\s*([0-9]{1,6})(?![0-9])").matcher(question);
+        if(m.find())quantity=Integer.parseInt(m.group(1));
+        if(quantity<1||quantity>100000)return Map.of("tool","quotes","title","供应商报价比较","message","采购数量应为1至100000。");
+        return new SupplierQuotes(writes.db).compare(actor,selected,quantity,days);
     }
 
     private Map<String,Object> guide(Account actor,String topic){
