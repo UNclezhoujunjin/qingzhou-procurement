@@ -68,3 +68,11 @@ test('stocktake refresh keeps physical count and subsequent selection uses fresh
  s.quantity=9;s.rotateReturnKey();assert.equal(s.quantity,1)
  unmount()
 })
+test('warehouse preview uses source and destination quantities, not global stock',async()=>{
+ globalThis.componentApi=async path=>path==='/warehouses'?[{id:1,name:'主仓'},{id:2,name:'分仓'}]:path==='/warehouses/1/stock'?[{id:7,name:'纸',sku:'P',stock:14,warehouse_quantity:10}]:path==='/warehouses/2/stock'?[{id:7,name:'纸',sku:'P',stock:14,warehouse_quantity:4}]:[]
+ const {state:s,unmount}=await mount('WarehouseManagement',{canCreate:true,canTransfer:true,canHistory:true,initialProduct:7})
+ assert.equal(s.form.productId,7);assert.equal(s.available,10);assert.equal(s.targetQuantity,4)
+ s.form.quantity=11;assert.equal(s.previewValid,false)
+ s.form.quantity=3;assert.equal(s.previewValid,true)
+ unmount()
+})

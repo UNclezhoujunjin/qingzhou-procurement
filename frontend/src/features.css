@@ -2,3 +2,19 @@
 @media(max-width:1000px){.feature-grid{grid-template-columns:1fr}.feature-panel{padding:20px}.notification-row{padding:18px}.purchase-line{grid-template-columns:minmax(0,1fr) 70px 22px;gap:7px}.section-caption{font-size:12px}.feature-panel .table-toolbar{padding-left:0;padding-right:0}}
 @media(max-width:500px){.line-editor{padding:12px}.purchase-line{grid-template-columns:minmax(0,1fr) 60px 22px}.purchase-line select{max-width:100%;font-size:10px!important}.purchase-total strong{font-size:19px}.notification-row{gap:10px}.notification-row>.muted{display:none}.field-block input,.field-block select{font-size:12px}}
 .topbar-right>.avatar.icon-button{padding:0;white-space:nowrap;display:grid;place-items:center;border-radius:50%}
+.workflow-task-list {display:grid;gap:10px;margin:12px 0}
+.workflow-task {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;border:1px solid #e1e8f1;border-radius:10px;background:#fff}
+.workflow-task small,.workflow-stage small {display:block;color:#64748b;margin-top:5px;font-size:13px}
+.workflow-shortcuts,.workflow-steps {display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}
+.workflow-steps span {padding:10px 14px;border-radius:8px;background:#f1f5f9;color:#52637a;font-weight:600}
+.workflow-steps .current {background:#e8efff;color:#234fc3;outline:1px solid #b2c5ff}
+.workflow-steps .complete {background:#e7f6ee;color:#166534}
+.workflow-timeline {padding:16px;border:1px solid #dae4f1;border-radius:12px;margin:16px 0}
+.workflow-stage {display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid #eef2f7}
+.workflow-stage:last-child {border-bottom:none}
+.workflow-dot {width:12px;height:12px;border-radius:50%;background:#94a3b8;flex:none;margin-top:5px}
+.workflow-stage.PENDING .workflow-dot {background:#315ce5;box-shadow:0 0 0 4px #e4ebff}
+.workflow-stage.APPROVED .workflow-dot {background:#16a34a}
+.workflow-stage.REJECTED .workflow-dot {background:#dc2626}
+.workflow-preview {background:#edf3ff;border:1px solid #d5e0f7;padding:14px;border-radius:10px;margin:12px 0;display:grid;gap:8px;color:#294468}
+@media(max-width:600px){.workflow-task {align-items:flex-start;flex-direction:column}.workflow-task button {width:100%;justify-content:center}.workflow-steps span {flex:1 1 40%}}

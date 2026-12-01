@@ -34,7 +34,12 @@ class Notifications {
     }
     void lowStock(Map<String,Object> product,int before,int after) {
         int min=((Number)product.get("min_stock")).intValue();
-        if(before>=min&&after<min)roles("库存低于安全线",product.get("name")+"：剩余 "+after+" "+product.get("unit"),"inventory","ADMIN","BUYER");
+        if(before>=min&&after<min){
+            String body=product.get("name")+"：剩余 "+after+" "+product.get("unit");
+            for(var row:db.queryForList("SELECT id FROM app_user WHERE enabled=TRUE AND role IN ('ADMIN','BUYER')"))
+                db.update("INSERT INTO app_notification(id,user_id,title,body,path,target_type,target_id) VALUES (?,?,?,?,?,?,?)",
+                    UUID.randomUUID().toString(),row.get("id"),"库存低于安全线",clip(body,500),"inventory","inventory",String.valueOf(product.get("id")));
+        }
     }
     Map<String,Object> inbox(Account a,int page,int size,boolean unread) {
         page=Math.max(1,page);size=Math.max(1,Math.min(100,size));
