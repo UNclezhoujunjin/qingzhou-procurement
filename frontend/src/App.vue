@@ -16,6 +16,7 @@ import BackupCenter from './components/BackupCenter.vue'
 import AgentMetricsPanel from './components/AgentMetricsPanel.vue'
 import BudgetPolicy from './components/BudgetPolicy.vue'
 import EnterpriseProcurement from './components/EnterpriseProcurement.vue'
+import SupplierQuotes from './components/SupplierQuotes.vue'
 import RequestLinesTable from './components/RequestLinesTable.vue'
 import GuestPreview from './components/GuestPreview.vue'
 import SiteFiling from './components/SiteFiling.vue'
@@ -35,6 +36,7 @@ const total=ref(0), listCounts=ref<{status:string;total:number}[]>([]), catalogC
 let loadSequence=0, listTimer:ReturnType<typeof setTimeout>|undefined
 const totalPages=computed(()=>Math.max(1,Math.ceil(total.value/10)))
 const username=ref(''), password=ref(''), showPassword=ref(false), loginError=ref(''), demoMode=ref(false)
+const publicDemo=ref(false),publicDemoUrl=ref('')
 const pickerProducts=ref<Product[]>([]), resumeProduct=ref(false)
 const products=ref<Product[]>([]), requests=ref<PurchaseRequest[]>([]), orders=ref<Order[]>([]), suppliers=ref<Supplier[]>([]), movements=ref<Movement[]>([]), audits=ref<Audit[]>([]), users=ref<User[]>([])
 const overview=ref<Overview>({pending:0,amount:0,requests:0,lowStock:0,openOrders:null,stockValue:null})
@@ -117,6 +119,7 @@ const navItems=[
  {id:'products',name:'商品档案',icon:Layers},
  {id:'product-import',name:'商品批量导入',icon:Layers,roles:['ADMIN','BUYER']},
  {id:'suppliers',name:'供应商',icon:Building2,roles:['ADMIN','BUYER']},
+ {id:'supplier-quotes',name:'供应商报价与价格分析',icon:Building2,roles:['ADMIN','BUYER']},
  {id:'users',name:'组织与成员',icon:Users,group:'系统管理',roles:['ADMIN']},
  {id:'budget-policy',name:'采购预算策略',icon:ShieldCheck,roles:['ADMIN']},
  {id:'enterprise',name:'审批与部门预算',icon:ShieldCheck,roles:['ADMIN','MANAGER']},
@@ -124,7 +127,7 @@ const navItems=[
  {id:'backups',name:'运行与备份',icon:ShieldCheck,roles:['ADMIN']},
  {id:'profile',name:'个人中心',icon:Users}
 ]
-const nav=computed(()=>navItems.filter(i=>(!i.roles || has(...i.roles))&&(!account.value?.mustChangePassword||i.id==='profile')))
+const nav=computed(()=>navItems.filter(i=>(!i.roles || has(...i.roles))&&(!account.value?.mustChangePassword||i.id==='profile')&&(!publicDemo.value||!['users','backups','profile'].includes(i.id))))
 const currentNav=computed(()=>nav.value.find(i=>i.id===page.value)||navItems[0])
 const subtitle:Record<string,string>={overview:'从采购需求到库存交付，让每一步都有迹可循。',requests:'集中管理采购需求，跟进每一笔申请的处理进度。',orders:'连接采购与仓储，跟进订单交付。',inventory:'掌握现有库存，及时补充短缺物资。',movements:'每一笔库存变化，都有清晰的来源。',products:'统一商品信息，让采购与仓储使用同一份档案。',suppliers:'维护合作伙伴与联系信息。',users:'查看团队成员、部门与角色分工。',audit:'追踪关键操作，还原业务处理过程。'}
 const today=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'}).format(new Date())
@@ -208,10 +211,10 @@ async function login() {
  } catch(e) { loginError.value=(e as Error).message } finally { busy.value=false }
 }
 async function logout() {
- try { await post('/auth/logout');account.value=null;modal.value='';await csrf() }
+ try { await post('/auth/logout');account.value=null;modal.value='';if(publicDemo.value){location.hash='login';demo('admin')}await csrf() }
  catch(e) {notify((e as Error).message,true)}
 }
-function demo(name:string) { username.value=name;password.value='Qingzhou@2026' }
+function demo(name:string) { username.value=publicDemo.value&&name==='admin'?'demo':name;password.value=publicDemo.value?'Demo@2026':'Qingzhou@2026' }
 async function refreshApprovers(){departmentAvailable.value=undefined;try{const [r,p,workflow,budget]=await Promise.all([api<{items:typeof approvers.value;message:string}>('/requests/approvers'),api<{cap?:number;admin_cap?:number;admin_threshold:number}>('/budget-policy'),api<{rules:typeof approvalRules.value}>('/enterprise/rules'),api<{configured:boolean;available?:number}>('/enterprise/available'+(editing.value?'?requestId='+encodeURIComponent(String(editing.value.id)):''))]);departmentAvailable.value=budget;approvalRules.value=workflow.rules;approvers.value=r.items;approvalMessage.value=r.message;requestPolicy.value={cap:p.cap??p.admin_cap!,admin_threshold:p.admin_threshold}}catch(e){approvers.value=[];requestPolicy.value=undefined;approvalMessage.value=(e as Error).message}}
 function canReview(r:PurchaseRequest){return has('MANAGER','ADMIN')&&r.applicant_id!==account.value?.id&&r.status==='PENDING'&&(!r.approver_id||r.approver_id===account.value?.id)&&(account.value?.role==='ADMIN'||r.department===account.value?.department||r.approver_id===account.value?.id)}
 function requestNext(r:PurchaseRequest){
@@ -456,7 +459,7 @@ function keydown(e:KeyboardEvent) {
  }
 }
 async function initializeSession(){
- try {await csrf();demoMode.value=(await api<{demo:boolean}>('/auth/config')).demo;if(demoMode.value)demo('admin');const res=await fetch('/api/auth/me',{signal:AbortSignal.timeout(15000)});if(res.ok){account.value=await res.json();if(!nav.value.some(n=>n.id===page.value))navigate(account.value?.mustChangePassword?'profile':'overview');await refresh()}}catch{loginError.value='无法连接服务，请先启动后端'}finally{ready.value=true}
+ try {await csrf();const config=await api<{demo:boolean;runtimeMode:string;publicDemoUrl:string}>('/auth/config');demoMode.value=config.demo;publicDemo.value=config.runtimeMode==='public-demo';publicDemoUrl.value=config.publicDemoUrl||'';if(demoMode.value)demo('admin');const res=await fetch('/api/auth/me',{signal:AbortSignal.timeout(15000)});if(res.ok){account.value=await res.json();if(!nav.value.some(n=>n.id===page.value))navigate(account.value?.mustChangePassword?'profile':'overview');await refresh()}else if(publicDemo.value&&location.hash!=='#login'){await login()}}catch{loginError.value='无法连接服务，请先启动后端'}finally{ready.value=true}
 }
 onMounted(()=>{
  notificationTimer=setInterval(()=>void refreshNotifications(),30000)
@@ -477,10 +480,11 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
    <div class="story-flow"><div><ClipboardList/><span>提出需求</span></div><i></i><div><ShieldCheck/><span>协同审批</span></div><i></i><div><Package/><span>交付入库</span></div></div>
    <div class="story-bottom"><span>轻舟 · 企业采购与库存协同</span><span>让协作自然发生</span></div>
   </section>
-  <main class="login-main"><div class="login-card"><span class="mini-label">轻舟采购协同</span><h2>登录工作空间</h2><p class="muted">使用团队管理员分配的账号登录。</p>
-   <section class="login-preview featured-preview"><div><strong>先体验轻舟产品</strong><p>无需账号，查看工作台、采购审批、库存预警与 AI 智能体。</p></div><button class="btn primary" :disabled="busy" @click="openGuest">立即体验产品<ArrowRight :size="16"/></button></section>
-   <form @submit.prevent="login"><label>账号<input v-model="username" name="username" autocomplete="username" required placeholder="请输入账号"/></label><label>密码<div class="password-field"><input v-model="password" :type="showPassword?'text':'password'" name="password" autocomplete="current-password" required placeholder="请输入密码"/><button type="button" :aria-label="showPassword?'隐藏密码':'显示密码'" @click="showPassword=!showPassword"><EyeOff v-if="showPassword" :size="18"/><Eye v-else :size="18"/></button></div></label><p v-if="loginError" class="form-error" role="alert">{{loginError}}</p><button class="btn primary login-submit" :disabled="busy"><LoaderCircle v-if="busy" class="spin" :size="17"/>登录工作空间<ArrowRight v-if="!busy" :size="17"/></button></form>
-   <div v-if="demoMode" class="demo-accounts"><span>本地演示 · 选择角色体验</span><div><button v-for="(name,key) in {admin:'管理员',employee:'员工',manager:'主管',buyer:'采购',warehouse:'仓管'}" :key="key" :class="{selected:username===key}" @click="demo(String(key))">{{name}}</button></div><small>演示密码：Qingzhou@2026</small></div>
+  <main class="login-main"><div class="login-card"><span class="mini-label">轻舟采购协同</span><h2>{{publicDemo?'选择演示角色':'欢迎使用轻舟'}}</h2><p class="muted">{{publicDemo?'选择下方体验账号，进入独立模拟工作空间。':'使用团队账号登录，或无需注册立即体验产品。'}}</p>
+   <section v-if="publicDemoUrl&&!publicDemo" class="login-preview featured-preview"><div><span class="entry-kicker">无需注册 · 真实功能</span><strong>体验轻舟采购协同</strong><p>自动登录演示账号，亲自操作采购、审批、库存、报价和智能体。使用独立模拟数据，不影响正式系统。</p></div><a class="btn primary" :href="publicDemoUrl">立即体验产品<ArrowRight :size="16"/></a></section>
+   <section v-else-if="!publicDemo" class="login-preview featured-preview"><div><strong>先体验轻舟产品</strong><p>无需账号，查看工作台、采购审批、库存预警与 AI 智能体。</p></div><button class="btn primary" :disabled="busy" @click="openGuest">立即体验产品<ArrowRight :size="16"/></button></section>
+   <form @submit.prevent="login" class="workspace-entry-form"><div class="entry-form-heading"><strong>{{publicDemo?'演示账号登录':'正式成员登录'}}</strong><p>{{publicDemo?'可选择不同角色完成业务流程。':'使用团队管理员分配的账号访问正式业务数据。'}}</p></div><label>账号<input v-model="username" name="username" autocomplete="username" required placeholder="请输入账号"/></label><label>密码<div class="password-field"><input v-model="password" :type="showPassword?'text':'password'" name="password" autocomplete="current-password" required placeholder="请输入密码"/><button type="button" :aria-label="showPassword?'隐藏密码':'显示密码'" @click="showPassword=!showPassword"><EyeOff v-if="showPassword" :size="18"/><Eye v-else :size="18"/></button></div></label><p v-if="loginError" class="form-error" role="alert">{{loginError}}</p><button class="btn primary login-submit" :disabled="busy"><LoaderCircle v-if="busy" class="spin" :size="17"/>登录工作空间<ArrowRight v-if="!busy" :size="17"/></button></form>
+   <div v-if="demoMode" class="demo-accounts"><span>{{publicDemo?'公开演示 · 选择角色体验':'本地演示 · 选择角色体验'}}</span><div><button v-for="(name,key) in {admin:'管理员',employee:'员工',manager:'主管',buyer:'采购',warehouse:'仓管',...(publicDemo?{demo_reviewer:'独立审批员'}:{})}" :key="key" :class="{selected:username===(publicDemo&&key==='admin'?'demo':key)}" @click="demo(String(key))">{{name}}</button></div><small>演示密码：{{publicDemo?'Demo@2026':'Qingzhou@2026'}}</small></div>
   </div><SiteFiling/></main>
  </div>
  <div v-else class="app-shell">
@@ -493,8 +497,9 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
    <div class="user-card"><span class="avatar">{{account.name.slice(-2)}}</span><div><strong>{{account.name}}</strong><small>{{roleNames[account.role]}}</small></div><button title="退出登录" aria-label="退出登录" @click="logout"><LogOut :size="17"/></button></div>
   </aside>
   <div class="main-shell">
-   <header class="topbar"><div class="breadcrumbs"><button class="icon-button mobile-only" aria-label="展开导航" @click="mobileMenu=true"><Menu :size="20"/></button><span>工作空间</span><ChevronRight :size="14"/><strong>{{currentNav.name}}</strong></div><div class="topbar-right"><button v-if="!account.mustChangePassword" class="btn compact" @click="openModal('agent')">轻舟智能体</button><span class="local-tag"><span class="live-dot"></span>{{demoMode?'本地工作空间':'团队工作空间'}}</span><button class="icon-button" aria-label="使用指南" @click="openModal('help')"><CircleHelp :size="19"/></button><button class="icon-button" aria-label="查看待办" @click="navigate('notifications')"><Bell :size="19"/><span v-if="unreadNotifications" class="notification-dot"></span></button><button class="avatar small icon-button" aria-label="打开个人中心" @click="navigate('profile')">{{account.name.slice(-2)}}</button></div></header>
+   <header class="topbar"><div class="breadcrumbs"><button class="icon-button mobile-only" aria-label="展开导航" @click="mobileMenu=true"><Menu :size="20"/></button><span>工作空间</span><ChevronRight :size="14"/><strong>{{currentNav.name}}</strong></div><div class="topbar-right"><button v-if="!account.mustChangePassword" class="btn compact" @click="openModal('agent')">轻舟智能体</button><span class="local-tag"><span class="live-dot"></span>{{publicDemo?'公开演示 · 模拟数据':demoMode?'本地工作空间':'团队工作空间'}}</span><button class="icon-button" aria-label="使用指南" @click="openModal('help')"><CircleHelp :size="19"/></button><button class="icon-button" aria-label="查看待办" @click="navigate('notifications')"><Bell :size="19"/><span v-if="unreadNotifications" class="notification-dot"></span></button><button v-if="publicDemo" class="btn compact" @click="logout">切换演示角色</button><button v-else class="avatar small icon-button" aria-label="打开个人中心" @click="navigate('profile')">{{account.name.slice(-2)}}</button></div></header>
    <main id="main" class="page-content">
+    <p v-if="publicDemo" class="form-hint">公开演示工作空间 · 与正式系统完全隔离。所有数据为共享模拟数据，服务器每 30 分钟恢复初始状态，请勿录入个人信息或真实业务数据；智能体使用可用的真实数据库工具，公开实例不消耗外部模型额度。</p>
     <div class="page-heading"><div><span class="mini-label">{{page==='overview'?today:'轻舟 / '+currentNav.name}}</span><h1>{{page==='overview'?account.name+'，工作顺利':currentNav.name}}<span v-if="page==='overview'" class="greeting-dot">.</span></h1><p>{{subtitle[page]||({profile:'维护个人资料和登录密码。',notifications:'采购进展、库存提醒与待办通知。','stock-tools':'实物盘点、库存差异与领用归还。',backups:'本机稳定运行、备份与恢复。'} as Record<string,string>)[page]}}</p></div><div class="heading-actions"><button v-if="['overview','requests','orders','products','inventory','suppliers','users','audit','movements','stock-tools'].includes(page)" class="btn" aria-label="刷新数据" :disabled="loading" @click="refresh()"><RefreshCw :size="16" :class="{spin:loading}"/><span class="refresh-label">刷新数据</span></button><button v-if="(page==='overview'||page==='requests')&&has('EMPLOYEE','MANAGER','ADMIN')" class="btn primary" @click="openModal('request')"><Plus :size="17"/>新建采购申请</button><button v-if="page==='inventory'&&has('WAREHOUSE','ADMIN')" class="btn primary" @click="openModal('issue')"><ArrowUpRight :size="17"/>领用出库</button><button v-if="page==='products'&&has('BUYER','ADMIN')" class="btn primary" @click="openModal('product')"><Plus :size="17"/>新增商品</button><button v-if="page==='suppliers'" class="btn primary" @click="openModal('supplier')"><Plus :size="17"/>新增供应商</button><button v-if="page==='users'" class="btn primary" @click="openModal('user')"><Plus :size="17"/>新增成员</button></div></div>
 
     <p v-if="loading" class="form-hint" role="status">正在读取最新数据…</p><div v-if="loadError" class="form-error" role="alert">数据读取失败：{{loadError}}。当前列表可能尚未更新。<button class="btn" @click="refresh()">重新加载</button></div>
@@ -521,7 +526,7 @@ onUnmounted(()=>{clearTimeout(listTimer);clearInterval(notificationTimer);layout
      <section class="panel spending-panel"><div class="panel-title"><div><h2>采购投入分布</h2><p>按商品分类汇总有效采购申请金额</p></div><span class="subtle-tag">{{categorySpending.length}} 个商品分类</span></div><div class="spending-row" v-for="(c,index) in categorySpending" :key="c.name"><span><i :class="'category-dot dot-'+index"></i>{{c.name}}</span><div class="spending-track"><i :class="'bar-'+index" :style="{width:c.percent+'%'}"></i></div><b class="numeric">{{money(c.amount)}}</b><small>{{c.percent}}%</small></div></section>
     </template>
 
-    <DraftList :key="draftListVersion" v-else-if="page==='drafts'" @open="openDraft"/><ProductImport v-else-if="page==='product-import'"/><PersonalCenter v-else-if="page==='profile'" @signed-out="signedOut" @updated="profileUpdated"/><NotificationCenter v-else-if="page==='notifications'" @navigate="openNotification" @changed="refreshNotifications"/><StockTools ref="stockTools" v-else-if="page==='stock-tools'" :products="products" @changed="refresh(true)"/><EnterpriseProcurement v-else-if="page==='enterprise'" :admin="has('ADMIN')"/><BudgetPolicy v-else-if="page==='budget-policy'"/><template v-else-if="page==='backups'"><AgentMetricsPanel/><BackupCenter/></template>
+    <DraftList :key="draftListVersion" v-else-if="page==='drafts'" @open="openDraft"/><ProductImport v-else-if="page==='product-import'"/><PersonalCenter v-else-if="page==='profile'" @signed-out="signedOut" @updated="profileUpdated"/><NotificationCenter v-else-if="page==='notifications'" @navigate="openNotification" @changed="refreshNotifications"/><StockTools ref="stockTools" v-else-if="page==='stock-tools'" :products="products" @changed="refresh(true)"/><SupplierQuotes v-else-if="page==='supplier-quotes'"/><EnterpriseProcurement v-else-if="page==='enterprise'" :admin="has('ADMIN')"/><BudgetPolicy v-else-if="page==='budget-policy'"/><template v-else-if="page==='backups'"><AgentMetricsPanel/><BackupCenter/></template>
     <div v-if="['products','inventory','requests','orders'].includes(page)" class="panel" style="padding:12px 18px;margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
  <button class="btn compact" :disabled="pageNumber===1||loading" @click="pageNumber--">上一页</button>
  <span>{{pageNumber}} / {{totalPages}} 页 · 共 {{total}} 条</span>

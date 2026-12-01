@@ -15,6 +15,7 @@ class SeedData implements CommandLineRunner {
     private final PasswordEncoder passwords;
     private final boolean demo;
     private final String bootstrap;
+    @Value("${app.runtime-mode:development}") private String runtimeMode;
     SeedData(JdbcTemplate db, PasswordEncoder passwords, LineItems lines, @Value("${app.demo}") boolean demo,
              @Value("${app.bootstrap-password}") String bootstrap) {
         this.db=db; this.passwords=passwords; this.lines=lines; this.demo=demo; this.bootstrap=bootstrap;
@@ -28,8 +29,9 @@ class SeedData implements CommandLineRunner {
             user("admin", bootstrap, "系统管理员", "管理中心", "ADMIN");
             return;
         }
-        String password="Qingzhou@2026";
-        user("admin",password,"陈予安","管理中心","ADMIN");
+        boolean publicDemo="public-demo".equals(runtimeMode);
+        String password=publicDemo?"Demo@2026":"Qingzhou@2026";
+        user(publicDemo?"demo":"admin",password,"陈予安","管理中心","ADMIN");
         user("employee",password,"林小满","产品研发部","EMPLOYEE");
         user("manager",password,"周亦舟","产品研发部","MANAGER");
         user("buyer",password,"许知远","采购部","BUYER");
@@ -57,6 +59,14 @@ class SeedData implements CommandLineRunner {
         request("demo-request-6","PR-202610-006",6,8,3,"公共办公区照明补充","REJECTED",-4);
         db.update("INSERT INTO purchase_order(id,number,request_id,supplier_id,status,buyer_id) VALUES ('demo-order-1','PO-202610-001','demo-request-5',3,'OPEN',4)");
         lines.backfillLegacySeed();
+        if(publicDemo){
+            user("demo_reviewer",password,"演示审查员","管理中心","ADMIN");
+            var day=SupplierQuotes.today();
+            db.update("INSERT INTO supplier_quote(product_id,supplier_id,unit_price,min_quantity,lead_days,valid_from,valid_until,created_by) VALUES (3,1,118,1,5,?,?,1)",day,day.plusDays(30));
+            db.update("INSERT INTO supplier_quote(product_id,supplier_id,unit_price,min_quantity,lead_days,valid_from,valid_until,created_by) VALUES (3,2,104,10,7,?,?,1)",day,day.plusDays(30));
+            db.update("INSERT INTO department_budget(department,period_start,period_kind,amount) VALUES (?,?,?,?)","产品研发部",day.withDayOfMonth(1),"MONTH",100000);
+            db.update("INSERT INTO approval_rule(min_amount,approver_ids) VALUES (5000,'7')");
+        }
         db.update("INSERT INTO audit_log(actor_id,action,target,detail) VALUES (1,'初始化演示数据','系统','已建立商品、采购申请和期初库存')");
     }
     private void user(String username,String password,String name,String department,String role) {

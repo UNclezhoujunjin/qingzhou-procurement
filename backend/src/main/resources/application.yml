@@ -28,6 +28,7 @@ management:
 app:
   demo: false
   bootstrap-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+  public-demo-url: ${PUBLIC_DEMO_URL:}
 ---
 spring:
   config:
