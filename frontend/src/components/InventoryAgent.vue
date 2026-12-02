@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { nextTick,onMounted,ref } from 'vue'
-import { api,post,requestTypeLabel,type Product,type RequestType,type RequestItemInput,type QuoteComparison as QuoteResult } from '../api'
+import { computed,nextTick,onMounted,onUnmounted,ref,watch } from 'vue'
+import { api,post,put,requestTypeLabel,type Product,type RequestType,type RequestItemInput,type QuoteComparison as QuoteResult } from '../api'
 import QuoteComparison from './QuoteComparison.vue'
 
 type Tool='inspect'|'catalog'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'|'requests'|'orders'|'suppliers'|'quotes'
@@ -30,25 +30,93 @@ type Result=
  | ({tool:'quotes';title:string;message?:string;candidates?:CatalogItem[]}&Partial<QuoteResult>)
  | Plan
 type Answer={status:string;results:Result[];modelStatus?:string;trace?:Trace[];elapsedMs?:number;modelElapsedMs?:number}
-const props=defineProps<{canDraft:boolean}>()
-const emit=defineEmits<{draft:[product:Product,reason:string];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean]}>()
+const props=defineProps<{canDraft:boolean;scope?:string;publicDemo?:boolean}>()
+const emit=defineEmits<{draft:[product:Product,reason:string];purchase:[productId:number];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean]}>()
 const text=ref('')
+const composerInput=ref<HTMLTextAreaElement|null>(null)
+watch(text,async()=>{await nextTick();const el=composerInput.value;if(!el?.style)return;el.style.height='auto';el.style.height=Math.min(108,Math.max(34,el.scrollHeight))+'px'})
 const turns=ref<{question:string;answer?:Answer;error?:string}[]>([])
 const selected=ref<Candidate|null>(null)
 const previousQuestion=ref('')
 const context=ref<BusinessFilter>()
 const busy=ref(false)
 const latest=ref<HTMLElement|null>(null)
+const chatScroll=ref<HTMLElement|null>(null)
+const toolsOpen=ref(false)
 const planBudget=ref<number|string>(5000)
 const planOptions=ref({days:7,product:'',category:'',supplier:''})
 const budgetCap=ref(100000000)
-onMounted(async()=>{try{const p=await api<{cap?:number;admin_cap?:number}>('/budget-policy');budgetCap.value=p.cap??p.admin_cap??100000000}catch{/* server still validates */}})
+type Snapshot={turns:typeof turns.value;selected:Candidate|null;previousQuestion:string;context?:BusinessFilter}
+type HistoryItem={id:string;title:string;updated_at:string}
+const history=ref<HistoryItem[]>([]),conversationId=ref<string>(crypto.randomUUID()),historyBusy=ref(false),historyError=ref(''),historyOpen=ref(false)
+const saved=ref(false), restored=ref(false)
+const pendingSaves=ref(0)
+let saveQueue:Promise<void>=Promise.resolve()
+let disposed=false
+onUnmounted(()=>{disposed=true})
+const storageKey=computed(()=> 'qingzhou-agent-demo:'+props.scope)
+type DemoRecord=HistoryItem&{snapshot:Snapshot}
+function demoRecords():DemoRecord[]{try{return JSON.parse(sessionStorage.getItem(storageKey.value)||'[]')}catch{return []}}
+function snapshot():Snapshot{return {turns:turns.value,selected:selected.value,previousQuestion:previousQuestion.value,context:context.value}}
+function restore(data:Snapshot){turns.value=data.turns||[];selected.value=data.selected||null;previousQuestion.value=data.previousQuestion||'';context.value=data.context;restored.value=true;saved.value=true;toolsOpen.value=false;void scrollToLatest()}
+async function listHistory(){
+ if(!props.scope)return
+ history.value=props.publicDemo?demoRecords().map(({snapshot:_,...item})=>item):await api<HistoryItem[]>('/agent/conversations')
+}
+async function saveHistory(){
+ if(disposed||!props.scope||!turns.value.length)return
+ const id=conversationId.value,data=JSON.parse(JSON.stringify(snapshot())) as Snapshot
+ pendingSaves.value++
+ const stillCurrent=()=>!disposed&&conversationId.value===id&&turns.value.length===data.turns.length
+ const task=saveQueue.then(async()=>{
+  if(disposed)return
+  try{
+   if(props.publicDemo){
+    const items=demoRecords().filter(h=>h.id!==id)
+    if(items.length>=12)throw new Error('历史对话已满，请删除不需要的对话')
+    items.unshift({id,title:data.turns[0].question.slice(0,120),updated_at:new Date().toISOString(),snapshot:data})
+    sessionStorage.setItem(storageKey.value,JSON.stringify(items))
+   }else await put('/agent/conversations/'+id,data)
+   if(stillCurrent()){saved.value=true;historyError.value=''}
+   if(!disposed)await listHistory()
+  }catch(e){if(stillCurrent()){saved.value=false;historyError.value='对话暂未保存：'+(e as Error).message}}
+ }).finally(()=>{pendingSaves.value--})
+ saveQueue=task
+ await task
+}
+async function loadConversation(id:string){
+ if(busy.value||historyBusy.value||pendingSaves.value)return
+ historyBusy.value=true;historyError.value=''
+ try{const data=props.publicDemo?demoRecords().find(h=>h.id===id)?.snapshot:await api<Snapshot>('/agent/conversations/'+id)
+  if(!data)throw new Error('对话不存在');conversationId.value=id;restore(data)
+ }catch(e){historyError.value=(e as Error).message}finally{historyBusy.value=false;historyOpen.value=false}
+}
+async function deleteConversation(id:string){
+ if(busy.value||historyBusy.value||pendingSaves.value||!window.confirm('删除这条历史对话？'))return
+ historyBusy.value=true;historyError.value=''
+ try{if(props.publicDemo)sessionStorage.setItem(storageKey.value,JSON.stringify(demoRecords().filter(h=>h.id!==id)));else await api('/agent/conversations/'+id,{method:'DELETE'})
+  if(id===conversationId.value)clearConversation();await listHistory()
+ }catch(e){historyError.value=(e as Error).message}finally{historyBusy.value=false}
+}
+onMounted(async()=>{try{const p=await api<{cap?:number;admin_cap?:number}>('/budget-policy');budgetCap.value=p.cap??p.admin_cap??100000000}catch{/* server still validates */}
+ try{await listHistory()}catch(e){historyError.value=(e as Error).message}
+})
 const validBudget=()=>typeof planBudget.value==='number'&&Number.isFinite(planBudget.value)&&planBudget.value>0&&planBudget.value<=100000000&&Math.abs(planBudget.value*100-Math.round(planBudget.value*100))<0.00001
 const money=(n:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(n)
 const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比',quotes:'报价与历史价格'}
 const states:Record<string,string>={PENDING:'待审批',APPROVED:'待下单',REJECTED:'已驳回',ORDERED:'已下单',RECEIVED:'已收货',OPEN:'待收货',PARTIAL:'部分收货',RETURNED:'已退货',WITHDRAWN:'已撤回',CLOSED:'已关闭',CANCELLED:'已取消',TERMINATED:'已终止'}
 const filterDescription=(f:BusinessFilter)=>[f.query?'关键词：'+f.query:'不限关键词',f.days?'最近 '+f.days+' 天':'不限时间',f.status?states[f.status]||f.status:'全部状态'].join(' · ')
-function clearConversation(){turns.value=[];selected.value=null;previousQuestion.value='';context.value=undefined}
+function clearConversation(){turns.value=[];selected.value=null;previousQuestion.value='';context.value=undefined;conversationId.value=crypto.randomUUID();saved.value=false;restored.value=false;text.value='';historyOpen.value=false;toolsOpen.value=false;historyError.value=''}
+async function scrollToLatest(){
+ await nextTick()
+ const container=chatScroll.value,turn=latest.value?.previousElementSibling
+ if(disposed||!container||!turn||typeof container.getBoundingClientRect!=='function')return
+ container.scrollTop+=turn.getBoundingClientRect().top-container.getBoundingClientRect().top
+}
+function onComposerKey(e:KeyboardEvent){
+ if(e.key!=='Enter'||e.shiftKey||e.isComposing||e.keyCode===229)return
+ e.preventDefault();void ask(text.value)
+}
 function fillPlan(plan:Plan){if(plan.budget!==undefined&&plan.rows)emit('plan',plan.rows.filter(r=>r.quantity>0).map(r=>({productId:r.productId,quantity:r.quantity})),plan.budget,plan.days??7)}
 const titles:Record<TaskKind,string>={approval:'待审批',purchase:'待下单',receipt:'待收货'}
 const failures:Record<string,string>={
@@ -63,13 +131,16 @@ const failures:Record<string,string>={
 
 async function ask(question:string,tool?:Tool,productId=selected.value?.id,queryContext=context.value){
  const content=question.trim()
- if(!content||busy.value)return
+ if(!content||busy.value||historyBusy.value)return
+ if(turns.value.length>=20){historyError.value='本会话已达到20轮，请开启新对话。';return}
+ restored.value=false;saved.value=false;toolsOpen.value=false
  busy.value=true
  emit('busy',true)
  const entry={question:content} as (typeof turns.value)[number]
  turns.value.push(entry)
  const index=turns.value.length-1
  text.value=''
+ void scrollToLatest()
  try{
   const answer=await post<Answer>('/inventory/agent',{question:content,tool,productId,previousQuestion:previousQuestion.value,context:queryContext,planOptions:tool==='plan'?planOptions.value:undefined})
   turns.value[index].answer=answer
@@ -82,49 +153,55 @@ async function ask(question:string,tool?:Tool,productId=selected.value?.id,query
  }catch{
   turns.value[index].error='未能完成本次查询，请稍后再试。'
  }finally{
+  const saving=saveHistory()
   busy.value=false
   emit('busy',false)
-  await nextTick()
-  latest.value?.scrollIntoView({block:'nearest'})
+  await saving
  }
 }
 
 function selectProduct(product:Candidate){
  void ask('查看 '+product.name,'inspect',product.id)
 }
+function bar(value:number,max:number){return Math.max(0,Math.min(100,max>0?value/max*100:0))+'%'}
+function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFinite))}
 </script>
 
 <template>
- <div class="modal-body agent-body">
-  <p class="muted">试着问「近30天采购订单有哪些」「对比供应商」「查一下办公纸库存」，再追问「这批总金额是多少」。智能体会检索实时业务数据、保留查询条件并展示依据。</p>
-  <div class="row-actions">
-   <button class="btn row-action" :disabled="busy" @click="ask('查看商品目录','catalog')">检索商品目录</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购申请','requests')">采购记录</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购订单','orders')">采购订单</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('对比供应商','suppliers')">供应商对比</button>
-   <button class="btn row-action" :disabled="busy" @click="ask(selected?'比较当前商品供应商报价':'比较供应商报价','quotes')">商品报价与价格趋势</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看低库存商品','shortages')">低库存商品</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看我的待办','tasks')">我的待办</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('轻舟是做什么的？','guide')">轻舟使用指南</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看未来7天和30天需求预测','forecast')">需求预测</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('生成近7天采购经营周报','report')">经营周报</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('采购制度如何规定审批？','knowledge')">采购知识库</button>
+ <section class="agent-workspace">
+ <aside class="agent-history" :class="{'history-open':historyOpen}">
+  <div class="agent-history-heading"><h3>对话历史</h3><button type="button" class="btn compact agent-history-toggle" @click="historyOpen=false">收起</button></div>
+  <p class="small-copy muted">{{publicDemo?'演示对话仅保存在当前浏览器标签页。':'历史对话仅当前账号及权限版本可见。'}}</p>
+  <p v-if="!history.length" class="muted">暂无历史对话</p>
+  <div v-for="item in history" :key="item.id" class="agent-history-item" :class="{active:item.id===conversationId}">
+   <button class="agent-history-link" :disabled="busy||historyBusy||pendingSaves>0" @click="loadConversation(item.id)"><strong>{{item.title}}</strong><small>{{item.updated_at.replace('T',' ').slice(0,16)}}</small></button>
+   <button class="text-button" :disabled="busy||historyBusy||pendingSaves>0" :aria-label="'删除 '+item.title" @click="deleteConversation(item.id)">删除</button>
   </div>
-  <form class="agent-plan-form" @submit.prevent="ask('未来 '+planOptions.days+' 天补货计划，预算 '+planBudget+' 元','plan')">
-   <div class="agent-plan-budget"><label>计划预算（元）<input v-model.number="planBudget" type="number" min="0.01" max="100000000" step="0.01" required/></label><label>采购周期<select v-model.number="planOptions.days"><option :value="7">未来 7 天</option><option :value="15">未来 15 天</option><option :value="30">未来 30 天</option></select></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></div>
-   <p class="small-copy muted">角色升级审批参考额度 {{money(budgetCap)}}，不是申请上限；实际采购金额受部门可用预算约束。</p>
-   <div class="agent-plan-filters"><label>商品（可选）<input v-model="planOptions.product" maxlength="80" placeholder="例如 办公纸、SKU"/></label><label>分类（可选）<input v-model="planOptions.category" maxlength="80" placeholder="例如 办公耗材"/></label><label>供应商（可选）<input v-model="planOptions.supplier" maxlength="80" placeholder="供应商名称关键词"/></label></div>
-  </form>
-  <p v-if="selected" class="small-copy muted">当前商品：{{selected.name}} · {{selected.sku}}</p>
-  <div v-if="turns.length" class="agent-context"><span v-if="context">当前分析：{{toolNames[context.tool]}} · {{filterDescription(context)}}<br/>可继续追问总金额、状态或时间范围。</span><span v-else>当前对话</span><button class="btn row-action" :disabled="busy" @click="clearConversation">新对话</button></div>
-  <div class="agent-turns" aria-live="polite">
+  <small class="muted">最多保存 12 个会话，每个 20 轮。</small>
+ </aside>
+ <div class="agent-body agent-main">
+  <header class="agent-workspace-header"><div><h2>轻舟智能体</h2><p>查询采购与库存 · 从分析到行动</p></div><div class="agent-head-actions"><span v-if="turns.length" class="agent-save-state">{{busy?'正在查询':pendingSaves?'保存中':saved?'已保存':'待保存'}}</span><button class="btn agent-history-toggle" @click="historyOpen=!historyOpen">历史</button><button class="btn compact" :disabled="busy||historyBusy||pendingSaves>0" @click="clearConversation">＋ 新对话</button></div></header>
+  <p v-if="historyError" class="form-error" role="alert">{{historyError}} <button v-if="turns.length&&!saved" class="btn compact" :disabled="busy||pendingSaves>0" @click="saveHistory">重试保存</button></p>
+  <p v-if="restored" class="form-hint">正在查看历史查询快照，数据可能已变化。可继续提问获取最新数据。</p>
+  <div v-if="turns.length&&(context||selected)" class="agent-context"><span>{{context?toolNames[context.tool]+' · '+filterDescription(context):selected?.name+' · '+selected?.sku}}</span><span>{{turns.length}} / 20 轮</span></div>
+  <div ref="chatScroll" class="agent-turns" :class="{'agent-empty':!turns.length}" aria-live="polite">
+  <div v-if="!turns.length" class="agent-welcome">
+   <h2>你好，今天想分析什么？</h2><p class="muted">从一条业务问题开始，或选择下方示例。</p>
+   <div class="agent-suggestions">
+    <button class="agent-suggestion" :disabled="busy" @click="ask('查一下办公纸库存和在途数量')"><strong>库存分析</strong><small>查一下办公纸库存和在途数量</small></button>
+    <button class="agent-suggestion" :disabled="busy" @click="ask('查近30天采购申请')"><strong>采购记录</strong><small>查近30天采购申请</small></button>
+    <button class="agent-suggestion" :disabled="busy" @click="ask('制定本周补货计划，预算5000元')"><strong>采购规划</strong><small>本周补货预算 5000 元</small></button>
+    <button class="agent-suggestion" :disabled="busy" @click="ask('采购申请需要哪些审批？')"><strong>制度问答</strong><small>了解审批规范与引用依据</small></button>
+   </div>
+  </div>
    <section v-for="(turn,index) in turns" :key="index" class="agent-turn">
-    <strong>{{turn.question}}</strong>
+    <div class="agent-question"><span>你</span><strong>{{turn.question}}</strong></div>
     <p v-if="turn.error" class="form-error">{{turn.error}}</p>
-    <p v-else-if="!turn.answer" class="muted">正在理解问题或读取数据…</p>
+    <p v-else-if="!turn.answer" class="agent-thinking" role="status"><span></span>正在理解问题或读取数据…</p>
     <template v-else>
      <p v-if="turn.answer.status==='fallback'" class="form-hint">模型暂时无法处理，已通过系统直接查询返回结果。{{failures[turn.answer.modelStatus||'']||''}}</p>
      <p v-if="!turn.answer.results.length" class="form-hint">{{turn.answer.status==='ready'?'暂未识别出可用操作。可以提供商品名称或 SKU，或问当前有哪些待办。':failures[turn.answer.status]||'暂时无法连接模型，可以使用快捷查询。'}}</p>
+     <div class="agent-response-label">轻舟智能体 · 业务分析</div>
      <details v-if="turn.answer.trace?.length" class="agent-trace">
       <summary>查询执行记录 · {{turn.answer.trace.length}} 项工具<span v-if="turn.answer.elapsedMs!==undefined"> · {{turn.answer.elapsedMs}} ms</span></summary>
       <p class="small-copy muted">{{turn.answer.modelStatus==='not_called'?'系统直接处理':turn.answer.modelStatus==='ready'?'模型完成工具选择':'模型未正常返回，使用可用的系统查询'}}<span v-if="turn.answer.modelElapsedMs!==undefined"> · 模型耗时 {{turn.answer.modelElapsedMs}} ms</span></p>
@@ -140,11 +217,12 @@ function selectProduct(product:Candidate){
        </template>
        <template v-if="result.product&&result.facts">
         <h3>{{result.product.name}} · {{result.product.sku}}</h3>
-        <p>{{result.product.category}} · 参考单价 {{money(result.product.price)}} · 安全库存 {{result.product.min_stock}} {{result.product.unit}}</p>
-        <p>当前库存 {{result.facts.stock}} {{result.facts.unit}}，距安全库存差 {{result.facts.gap}} {{result.facts.unit}}。</p>
-        <p>可见待到货 {{result.facts.inbound}}，待审批 {{result.facts.pending}}，待下单 {{result.facts.approved}} {{result.facts.unit}}。</p>
-        <p><b>参考补货 {{result.facts.suggested}} {{result.facts.unit}}</b>。建议量已扣减可见待审批、待下单和待到货数量。</p>
-        <button v-if="props.canDraft&&result.product.enabled&&result.facts.suggested>0" class="btn" :disabled="busy" @click="emit('draft',result.product,'')">带入补货表单</button>
+        <div class="agent-plan-summary"><div><small>当前库存</small><strong>{{result.facts.stock}} {{result.facts.unit}}</strong></div><div><small>待到货</small><strong>{{result.facts.inbound}} {{result.facts.unit}}</strong></div><div><small>建议补货</small><strong>{{result.facts.suggested}} {{result.facts.unit}}</strong></div></div>
+        <div class="agent-chart" aria-label="当前库存与安全库存比较"><div><span>当前库存</span><i><b :style="{width:bar(result.facts.stock,maximum([result.facts.stock,result.product.min_stock]))}"/></i><strong>{{result.facts.stock}}</strong></div><div><span>安全库存</span><i><b class="benchmark" :style="{width:bar(result.product.min_stock,maximum([result.facts.stock,result.product.min_stock]))}"/></i><strong>{{result.product.min_stock}}</strong></div></div>
+        <p>距安全库存差 {{result.facts.gap}} {{result.facts.unit}}；参考单价 {{money(result.product.price)}}。</p>
+        <details class="agent-result-details"><summary>查看补货建议依据</summary><p>{{result.product.category}} · 可见待到货 {{result.facts.inbound}}、待审批 {{result.facts.pending}}、待下单 {{result.facts.approved}} {{result.facts.unit}}。建议量已扣减上述待办及在途数量。</p></details>
+        <div class="row-actions"><button v-if="props.canDraft&&result.product.enabled&&result.facts.suggested>0" class="btn primary" :disabled="busy" @click="emit('draft',result.product,'')">带入补货表单</button><button v-if="props.canDraft&&result.product.enabled" class="btn" :disabled="busy" @click="emit('purchase',result.product.id)">填写普通采购草稿</button></div>
+        <div class="agent-recommend"><span>建议下一步</span><button class="btn row-action" :disabled="busy" @click="ask('查询 '+result.product!.sku+' 的采购记录','requests',undefined,{tool:'requests',query:result.product!.sku,status:'',days:30})">查看相关采购记录</button><button v-if="result.facts.suggested>0" class="btn row-action" :disabled="busy" @click="ask('制定本周补货计划，预算5000元','plan')">制定补货计划</button></div>
        </template>
       </template>
       <template v-else-if="result.tool==='catalog'">
@@ -181,7 +259,8 @@ function selectProduct(product:Candidate){
       <template v-else-if="result.tool==='shortages'">
        <h3>库存缺口最大的商品 · 最多 5 件</h3>
        <p v-if="!result.products.length">暂无低库存商品。</p>
-       <p v-for="product in result.products" :key="product.id"><button class="text-button" :disabled="busy" @click="selectProduct(product)">{{product.name}} · {{product.sku}}</button> · 缺 {{product.min_stock-product.stock}} {{product.unit}}</p>
+       <div class="agent-chart"><div v-for="product in result.products" :key="product.id"><button class="text-button" :disabled="busy" @click="selectProduct(product)">{{product.name}}</button><i><b :style="{width:bar(product.min_stock-product.stock,maximum(result.products.map(p=>p.min_stock-p.stock)))}"/></i><strong>{{product.min_stock-product.stock}} {{product.unit}}</strong></div></div>
+       <div v-if="result.products.length" class="agent-recommend"><span>建议下一步</span><button class="btn row-action" :disabled="busy" @click="ask('制定本周补货计划，预算5000元','plan')">按预算制定补货方案</button></div>
       </template>
       <template v-else-if="result.tool==='guide'">
        <h3>{{result.title}}</h3>
@@ -205,7 +284,8 @@ function selectProduct(product:Candidate){
         <p v-for="warning in result.warnings" :key="warning" class="form-hint">{{warning}}</p>
         <p class="small-copy muted">{{result.scope}} 按扣减可见待审批、待下单和在途数量后的需求缺口比例分配预算；有历史权限时，考虑规划周期与登记交期中较长期间的预计领用。待办及在途不等于确定到货。</p>
         <p v-if="!result.rows.length">当前没有需要补货的商品。</p>
-        <div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p>交期 {{row.leadDays>=0?row.leadDays+' 天':'未登记或不可见'}} · {{row.historyEvents?'预计规划期领用 '+row.leadDemand+' '+row.unit:'无可用近期领用记录'}}</p><p>缺口 {{row.need}} {{row.unit}} · 单价 {{money(row.price)}}</p><p><strong>建议采购 {{row.quantity}} {{row.unit}} · {{money(row.cost)}}</strong><span v-if="row.unfilled"> · 未覆盖 {{row.unfilled}} {{row.unit}}</span></p></div>
+        <div v-if="result.rows.length" class="agent-insight-table"><table><thead><tr><th>商品</th><th>需求缺口</th><th>建议采购</th><th>预计金额</th><th>未覆盖</th></tr></thead><tbody><tr v-for="row in result.rows" :key="row.productId"><td>{{row.name}}<br/><small>{{row.sku}}</small></td><td>{{row.need}} {{row.unit}}</td><td><strong>{{row.quantity}} {{row.unit}}</strong></td><td>{{money(row.cost)}}</td><td>{{row.unfilled}} {{row.unit}}</td></tr></tbody></table></div>
+        <details v-if="result.rows.length" class="agent-result-details"><summary>查看各商品计算依据</summary><div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p>交期 {{row.leadDays>=0?row.leadDays+' 天':'未登记或不可见'}} · {{row.historyEvents?'预计规划期领用 '+row.leadDemand+' '+row.unit:'无可用近期领用记录'}} · 单价 {{money(row.price)}}</p></div></details>
         <button v-if="props.canDraft&&result.rows.some(r=>r.quantity>0)" class="btn primary" :disabled="busy" @click="fillPlan(result)">确认计划，填写采购申请</button>
         <p class="small-copy muted">确认后进入申请表，选择审批负责人并核对数量与实时价格，再提交审批。</p>
        </template>
@@ -224,14 +304,55 @@ function selectProduct(product:Candidate){
    </section>
    <div ref="latest"/>
   </div>
-  <form @submit.prevent="ask(text)">
-   <label class="field-block">给轻舟智能体发消息<textarea v-model="text" rows="2" maxlength="300" :disabled="busy" placeholder="例如：查一下办公纸库存和在途数量"/></label>
-   <p class="small-copy muted">自然语言问题会发送给配置的模型服务。请勿输入密码或个人资料。</p>
-   <button class="btn primary" :disabled="busy||!text.trim()">{{busy?'查询中…':'发送'}}</button>
+  <section v-if="toolsOpen" class="agent-tools" aria-label="快捷查询和补货计划">
+  <div class="agent-tools-heading"><strong>快捷查询</strong><button class="text-button" type="button" @click="toolsOpen=false">收起</button></div>
+  <div class="row-actions">
+   <button class="btn row-action" :disabled="busy" @click="ask('查看商品目录','catalog')">检索商品目录</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购申请','requests')">采购记录</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购订单','orders')">采购订单</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('对比供应商','suppliers')">供应商对比</button>
+   <button class="btn row-action" :disabled="busy" @click="ask(selected?'比较当前商品供应商报价':'比较供应商报价','quotes')">商品报价与价格趋势</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看低库存商品','shortages')">低库存商品</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看我的待办','tasks')">我的待办</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('轻舟是做什么的？','guide')">轻舟使用指南</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('查看未来7天和30天需求预测','forecast')">需求预测</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('生成近7天采购经营周报','report')">经营周报</button>
+   <button class="btn row-action" :disabled="busy" @click="ask('采购制度如何规定审批？','knowledge')">采购知识库</button>
+  </div>
+  <details class="agent-advanced-plan"><summary>高级补货计划设置</summary>
+  <form class="agent-plan-form" @submit.prevent="ask('未来 '+planOptions.days+' 天补货计划，预算 '+planBudget+' 元','plan')">
+   <div class="agent-plan-budget"><label>计划预算（元）<input v-model.number="planBudget" type="number" min="0.01" max="100000000" step="0.01" required/></label><label>采购周期<select v-model.number="planOptions.days"><option :value="7">未来 7 天</option><option :value="15">未来 15 天</option><option :value="30">未来 30 天</option></select></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></div>
+   <p class="small-copy muted">角色升级审批参考额度 {{money(budgetCap)}}，不是申请上限；实际采购金额受部门可用预算约束。</p>
+   <div class="agent-plan-filters"><label>商品（可选）<input v-model="planOptions.product" maxlength="80" placeholder="例如 办公纸、SKU"/></label><label>分类（可选）<input v-model="planOptions.category" maxlength="80" placeholder="例如 办公耗材"/></label><label>供应商（可选）<input v-model="planOptions.supplier" maxlength="80" placeholder="供应商名称关键词"/></label></div>
+  </form>
+  </details></section>
+  <form class="agent-composer" @submit.prevent="ask(text)">
+   <div class="agent-composer-actions"><button type="button" class="btn compact" :aria-expanded="toolsOpen" :disabled="busy" @click="toolsOpen=!toolsOpen" title="快捷工具">{{toolsOpen?'关闭工具':'＋ 工具'}}</button><label class="agent-input-label"><span class="sr-only">给轻舟智能体发消息</span><textarea ref="composerInput" v-model="text" rows="1" maxlength="300" :disabled="busy||historyBusy" placeholder="问一个采购或库存问题…" @keydown="onComposerKey"/></label><button class="btn primary compact" :disabled="busy||historyBusy||!text.trim()" title="Enter 发送，Shift + Enter 换行">{{busy?'查询中…':'发送 ↑'}}</button></div>
+   <p class="agent-disclaimer">问题可能发送至配置的模型服务，请勿输入密码或个人信息。</p>
   </form>
  </div>
+ </section>
 </template>
 <style scoped>
+.agent-workspace{display:grid;grid-template-columns:190px minmax(0,1fr);gap:0;align-items:stretch;height:clamp(460px,calc(100dvh - 118px),1400px);background:#fff;border:1px solid #e0e7ef;border-radius:14px;overflow:hidden;position:relative}
+.agent-history{background:#f8fafc;border-right:1px solid #e7edf5;padding:14px 10px;min-width:0;overflow:auto}
+.agent-history-heading{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}.agent-history-heading h3{margin:0}
+.agent-history-item{display:flex;align-items:center;gap:8px;padding:6px;border-radius:8px;margin:6px 0}.agent-history-item.active{background:#eaf1ff}
+.agent-history-link{border:0;background:transparent;text-align:left;flex:1;min-width:0;padding:8px;color:#263b58;cursor:pointer}.agent-history-link strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agent-history-link small{display:block;color:#6b7d91;margin-top:4px}.agent-history-item .text-button{flex:none;font-size:12px}
+.agent-main{min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:0;background:#fff}
+.agent-workspace-header{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:14px 22px;border-bottom:1px solid #edf1f6;flex:none}.agent-workspace-header h2{margin:0;color:#162f4d;font-size:19px}.agent-workspace-header p{margin:4px 0 0;color:#61748d;font-size:12px}.agent-head-actions{display:flex;align-items:center;gap:10px}.agent-save-state{font-size:12px;color:#64748b}
+.agent-history-toggle{display:none}.agent-tools{flex:0 1 auto;max-height:34vh;overflow:auto;margin:0 18px;padding:12px;border:1px solid #e2eaf5;border-radius:10px;background:#f8faff}.agent-tools-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.agent-advanced-plan,.agent-result-details{margin-top:12px;border-top:1px solid #e3eaf4;padding-top:10px}.agent-advanced-plan summary,.agent-result-details summary{cursor:pointer;color:#2c58bd;font-weight:600}.agent-main>.form-error,.agent-main>.form-hint,.agent-main>.agent-context{margin:0 18px;flex:none}.agent-context{padding:7px 12px!important;font-size:12px!important}
+.agent-welcome{max-width:620px;margin:auto;padding:24px 12px;width:100%}.agent-welcome h2{font-size:26px;color:#173454;margin:8px 0;text-align:center}.agent-welcome>p{text-align:center;margin-bottom:20px}.agent-suggestions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.agent-suggestion{border:1px solid #dae4f3;border-radius:12px;text-align:left;padding:12px;background:#f8faff;color:#203b60;cursor:pointer;transition:background .15s,border-color .15s}.agent-suggestion:hover{background:#edf3ff;border-color:#a6baf0}.agent-suggestion strong,.agent-suggestion small{display:block}.agent-suggestion small{margin-top:4px;color:#64748b;line-height:1.6}
+.agent-workspace .agent-turns{flex:1 1 auto;max-height:none;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px clamp(14px,3vw,42px) 16px;scrollbar-gutter:stable}.agent-workspace .agent-turns.agent-empty{display:flex}.agent-workspace .agent-turn{max-width:880px;margin:0 auto 12px;background:#fff;border:0;border-bottom:1px solid #e6edf5;border-radius:0;padding:16px 2px}.agent-workspace .agent-turn .history-entry{margin-top:8px;padding:8px 0}.agent-workspace .agent-turn .history-entry p{line-height:1.6;margin-top:6px}.agent-workspace .agent-trace{padding:7px 10px;margin:6px 0}
+.agent-question{display:flex;justify-content:flex-end;align-items:flex-start;gap:8px;margin:4px 0 14px}.agent-question span{color:#61748d;font-size:12px;margin-top:9px}.agent-question strong{border-radius:15px 15px 3px 15px;background:#e7efff;color:#203f80;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:86%}
+.agent-response-label{font-weight:700;color:#244c95;margin-bottom:12px;font-size:14px}.agent-thinking{display:flex;align-items:center;gap:10px;color:#526a8e}.agent-thinking span{width:10px;height:10px;background:#4068df;border-radius:50%;animation:agent-pulse 1.3s infinite}
+@keyframes agent-pulse{50%{opacity:.35;transform:scale(.8)}}
+.agent-composer{flex:none;border:1px solid #d7e2f4;border-radius:12px;padding:6px 10px;background:#fbfdff;margin:0 18px 8px}.agent-input-label{display:block;flex:1;min-width:0}.agent-input-label .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}.agent-composer textarea{display:block;width:100%;resize:none;height:34px;min-height:34px;max-height:108px;line-height:22px;border:0;background:transparent;outline:none!important;box-shadow:none!important;padding:6px 4px;font-size:15px}.agent-composer:focus-within{border-color:#a8bdf4}.agent-composer-actions{display:flex;align-items:flex-end;gap:8px;color:#657890}.agent-composer-actions>.btn{flex:none;white-space:nowrap}.agent-disclaimer{font-size:10px;line-height:1.4;color:#788a9f;margin:3px 0 0;text-align:center}
+.agent-chart{display:grid;gap:10px;margin:14px 0;padding:12px;background:#f6f9fe;border-radius:10px}.agent-chart>div{display:grid;grid-template-columns:minmax(90px,1.1fr) minmax(60px,2fr) auto;align-items:center;gap:10px;font-size:13px}.agent-chart i{display:block;background:#e2e9f5;border-radius:8px;height:10px;overflow:hidden}.agent-chart i b{display:block;height:100%;background:#3d67dd;border-radius:8px}.agent-chart i .benchmark{background:#8296b1}
+.agent-recommend{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}.agent-recommend>span{font-weight:600;color:#526a8e}
+@media(max-width:900px){.agent-workspace{grid-template-columns:1fr;height:clamp(440px,calc(100dvh - 112px),900px)}.agent-history{display:none;position:absolute;z-index:5;top:0;bottom:0;left:0;width:min(280px,85%);box-shadow:6px 0 25px #1c355733}.agent-history.history-open{display:block}.agent-history-toggle{display:inline-flex}.agent-workspace-header{padding:12px 13px}.agent-main{padding:0}.agent-workspace .agent-turns{max-height:none}.agent-composer,.agent-tools{margin-left:10px;margin-right:10px}}
+@media(max-width:520px){.agent-suggestions{grid-template-columns:1fr 1fr}.agent-chart>div{grid-template-columns:minmax(85px,1fr) minmax(40px,1fr) auto}.agent-composer-actions{gap:5px}.agent-composer{padding:5px 7px}.agent-composer-actions>.btn{padding:6px 8px}.agent-composer textarea{font-size:14px}.agent-workspace-header p,.agent-save-state{display:none}.agent-workspace-header h2{font-size:16px}.agent-head-actions{gap:5px}.agent-suggestion{padding:9px}.agent-welcome h2{font-size:21px}}
 .knowledge-answer{white-space:pre-line;line-height:1.8}.knowledge-source{padding:10px 0;border-top:1px solid #e4ebf4;font-size:12px}.knowledge-source summary{cursor:pointer;color:#315b9b}.knowledge-source p{margin-top:8px;line-height:1.7}.agent-insight-table{overflow:auto;margin-top:10px}.agent-insight-table table{min-width:450px;width:100%;font-size:12px}.agent-insight-table th,.agent-insight-table td{padding:8px;white-space:nowrap}
 .agent-plan-budget{display:flex;gap:10px;align-items:end;margin:16px 0}.agent-plan-budget label{flex:1;font-size:12px}.agent-plan-budget input{margin-top:6px}.agent-plan-budget button{white-space:nowrap}.agent-plan-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.agent-plan-summary>div{background:#edf3ff;padding:10px;border-radius:8px;min-width:0}.agent-plan-summary small,.agent-plan-summary strong{display:block}.agent-plan-summary strong{margin-top:5px;color:#2a53a0;overflow-wrap:anywhere}.agent-plan-progress{width:100%;accent-color:#3461cf}.agent-plan-row{border-top:1px solid #e4ebf4;padding:12px 0}.agent-plan-row p{margin:5px 0;font-size:12px}
 .knowledge-source{font-size:13px;color:#405874}.knowledge-source summary{font-weight:600;line-height:1.6}

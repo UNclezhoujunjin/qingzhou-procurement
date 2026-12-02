@@ -20,6 +20,7 @@ class PublicDemoTest {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM app_user WHERE username='admin'",Integer.class));
         mvc.perform(post("/api/auth/login").with(csrf()).param("username","demo").param("password","Demo@2026")).andExpect(status().isOk());
         mvc.perform(get("/api/overview").with(user("demo"))).andExpect(status().isOk());
+        mvc.perform(get("/api/agent/conversations").with(user("demo"))).andExpect(status().isForbidden());
         mvc.perform(get("/api/quotes/compare").param("productId","3").param("quantity","10").with(user("demo")))
             .andExpect(status().isOk()).andExpect(jsonPath("$.quotes.length()").value(2));
         mvc.perform(post("/api/profile/password").with(user("demo")).with(csrf()).contentType("application/json").content("{}")).andExpect(status().isForbidden());
