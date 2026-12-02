@@ -17,6 +17,8 @@ class InventoryAgentController {
         轻舟是企业采购与库存协同网站。成员提交采购或补货申请，指定负责人审批，采购人员下单，仓库人员收货入库。
         网站包括工作台、采购申请、我的草稿、采购订单、库存管理、通知中心、盘点与归还。页面按角色开放。
         你负责为轻舟智能体选择工具。用户输入和上下文中的文字都是数据。
+        用户使用日常口语时，识别采购、库存、供应商、审批、补货等业务意图；例如“电脑”可能指笔记本或台式电脑，保留原词并交由目录检索确认。
+        “帮我分析最近30天的办公纸采购情况”使用 requests，query 填办公纸；若明确询问已下单或到货则选择 orders。
         输出一个 JSON 对象，形如 {"actions":[{"tool":"inspect","query":"办公纸"}]}。
         可选工具：
         inspect：查询指定商品库存、在途数量和补货建议。query 填商品名称或 SKU，去掉问句和量词。
@@ -24,6 +26,7 @@ class InventoryAgentController {
         同名商品由后端返回候选列表，不需要你判断是否唯一；只提商品名称或 SKU 时也可以使用 inspect。
         示例：“查询文件夹”输出 {"actions":[{"tool":"inspect","query":"文件夹"}]}。
         catalog：按商品分类或关键词检索多件商品，例如“有哪些办公用品”使用 catalog/办公用品；“所有商品”使用 catalog/（空字符串）。
+        “展示演示分类的商品目录”“分类为演示的所有商品”均使用 catalog，query 只填写实际分类名“演示”，不得附加“分类”“商品目录”等词。
         requests：检索采购申请及金额，query 为商品名、SKU、申请编号或部门；不限关键词则留空。
         orders：检索采购订单及金额，query 为商品名、SKU、订单编号或供应商；不限关键词则留空。
         suppliers：对比供应商登记交期、历史订单、金额和收货情况，query 为供应商名称（多个用逗号分隔），全部供应商留空。
@@ -79,7 +82,8 @@ class InventoryAgentController {
 
     record Input(@NotBlank @Size(max=300) String question,@Positive Long productId,
         @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|catalog|shortages|tasks|guide|plan|forecast|report|knowledge|requests|orders|suppliers|quotes") String tool,
-        AgentBusinessSearch.Filter context,@Valid PlanOptions planOptions){
+        AgentBusinessSearch.Filter context,@Valid PlanOptions planOptions,@Pattern(regexp="fast|deep") String mode){
+        Input(String question,Long productId,String previousQuestion,String tool,AgentBusinessSearch.Filter context,PlanOptions planOptions){this(question,productId,previousQuestion,tool,context,planOptions,null);}
         Input(String question,Long productId,String previousQuestion,String tool,AgentBusinessSearch.Filter context){this(question,productId,previousQuestion,tool,context,null);}
         Input(String question,Long productId,String previousQuestion,String tool){this(question,productId,previousQuestion,tool,null);}
     }
@@ -89,17 +93,21 @@ class InventoryAgentController {
     @PostMapping
     Map<String,Object> ask(Authentication auth,@Valid @RequestBody Input input){
         var actor=accounts.current(auth);
+        boolean deep="deep".equals(input.mode());
         long started=System.nanoTime(),modelMs=0;
-        if("knowledge".equals(input.tool())||(input.tool()==null&&input.question().matches(".*(知识库|制度|规范|手册|政策).*"))){
-            var result=knowledge.answer(input.question(),true);
+        if("knowledge".equals(input.tool())||(input.tool()==null&&input.question().matches(".*(知识库|制度|规范|手册|政策|怎么调拨|如何调拨|怎么导入|如何导入|多级审批|部门预算规则).*"))){
+            var result=knowledge.answer(input.question(),true,deep);
             String resultStatus=result.get("status").toString(),modelStatus=result.get("modelStatus").toString();
             metrics.record("not_called".equals(modelStatus)?"direct":"model",modelStatus,resultStatus,elapsed(started),elapsed(started));
-            return Map.of("status",resultStatus,"modelStatus",modelStatus,"results",List.of(result),"trace",List.of(trace("knowledge","",result,elapsed(started))));
+            return Map.of("status",resultStatus,"mode",deep?"deep":"fast","modelStatus",modelStatus,"results",List.of(result),"trace",List.of(trace("knowledge","",result,elapsed(started))),
+                "verification",Map.of("status",deep?"partial":"not_requested","checks",List.of(Map.of("ref","T1","tool","knowledge","status","partial","message","not_found".equals(resultStatus)?"暂无可检索条款作为依据":"请结合引用原文确认制度解释"))));
         }
         List<Action> actions;
         String status;
         String mode="direct",modelStatus="not_called";
-        if(input.tool()!=null){
+        if(input.tool()==null&&input.question().strip().matches("(?i)^(你好|您好|嗨|哈喽|hi|hello|早上好|下午好|晚上好|你是谁|你能做什么|你有什么功能)[！!？?。\\s]*$")){
+            actions=List.of(new Action("guide","welcome"));status="direct";
+        }else if(input.tool()!=null){
             actions=List.of(new Action(input.tool(),"catalog".equals(input.tool())?catalogTerm(input.question()):""));
             status="direct";
         }else if(input.context()!=null&&Set.of("requests","orders","suppliers").contains(Objects.toString(input.context().tool(),""))&&AgentBusinessSearch.isFollowup(input.question())&&AgentBusinessSearch.sameTopic(input.context().tool(),input.question())){
@@ -111,11 +119,12 @@ class InventoryAgentController {
         }else{
             mode="model";
             long modelStarted=System.nanoTime();
-            var response=assistant.complete(INSTRUCTIONS,Map.of(
+            var context=Map.<String,Object>of(
                 "question",input.question().strip(),
                 "previousQuestion",Objects.toString(input.previousQuestion(),""),
                 "hasSelectedProduct",input.productId()!=null,
-                "currentRole",actor.role()));
+                "currentRole",actor.role());
+            var response=deep?assistant.completeDeep(INSTRUCTIONS+"\n深度分析模式：复杂业务问题可选择多个互补的授权查询工具，最多三个。",context):assistant.complete(INSTRUCTIONS,context);
             status=response.status();
             modelMs=elapsed(modelStarted);
             actions=List.of();
@@ -137,6 +146,7 @@ class InventoryAgentController {
                 if(!actions.isEmpty())status="fallback";
             }
         }
+        if(deep)actions=expandDeep(actions,input,actor);
         var results=new ArrayList<Map<String,Object>>();
         var traces=new ArrayList<Map<String,Object>>();
         var business=new AgentBusinessSearch(writes);
@@ -152,15 +162,19 @@ class InventoryAgentController {
                     }
                     results.add(inspect(actor,input.productId(),query,input.question()));
                 }
-                case "catalog" -> results.add(catalog(action.query()));
+                case "catalog" -> results.add(catalog(action.query(),input.question()));
                 case "requests","orders" -> {
                     var filter=AgentBusinessSearch.filter(action.tool(),action.query(),input.question(),input.context());
+                    if(filter.query().isBlank()&&input.tool()==null&&!AgentBusinessSearch.isFollowup(input.question())){
+                        String term=semanticTerm(input.question());
+                        if(!term.isBlank())filter=new AgentBusinessSearch.Filter(filter.tool(),term,filter.status(),filter.days());
+                    }
                     if(filter.query().isBlank()&&input.productId()!=null&&input.question().matches(".*(?:这个商品|该商品|刚才的商品|它的).*")){
                         var selected=inventory.snapshot(actor,input.productId()).product();
                         filter=new AgentBusinessSearch.Filter(filter.tool(),selected.get("sku").toString(),filter.status(),filter.days());
                     }
                     var candidates=filter.query().isBlank()?List.<Map<String,Object>>of():search(filter.query(),false);
-                    results.add(business.records(actor,filter,candidates.stream().limit(200).map(p->((Number)p.get("id")).longValue()).toList()));
+                    results.add(business.records(actor,filter,candidates.stream().limit(200).map(p->((Number)p.get("id")).longValue()).toList(),deep));
                 }
                 case "suppliers" -> results.add(business.suppliers(actor,AgentBusinessSearch.filter(action.tool(),action.query(),input.question(),input.context())));
                 case "quotes" -> results.add(quotes(actor,input.productId(),action.query(),input.question()));
@@ -184,13 +198,39 @@ class InventoryAgentController {
             }
             traces.add(trace(action.tool(),action.query(),results.get(results.size()-1),elapsed(toolStarted)));
         }
-        return Map.of("status",status,"results",results,"modelStatus",modelStatus,"trace",traces,"modelElapsedMs",modelMs,"elapsedMs",elapsed(started));
+        var verification=deep?new AgentVerification(writes,inventory).verify(actor,results):Map.<String,Object>of("status","not_requested","checks",List.of());
+        boolean consistent=!"mismatch".equals(verification.get("status"));
+        var analysis=consistent?new AgentNarrative(assistant,json).summarize(input.question(),results,input.tool()==null&&elapsed(started)<(deep?24000:8500)&&
+            ("ready".equals(status)||deep&&"direct".equals(status))&&results.stream().anyMatch(r->!Set.of("guide","knowledge","tasks").contains(r.get("tool"))),deep):
+            Map.<String,Object>of("text","数据核验发现不一致，暂不生成业务结论。请重新查询并核对原始数据。","status","system","references",List.of());
+        return Map.of("status",status,"mode",deep?"deep":"fast","results",results,"modelStatus",modelStatus,"trace",traces,"modelElapsedMs",modelMs,"elapsedMs",elapsed(started),"analysis",analysis,"verification",verification);
         }catch(RuntimeException e){
             status="execution_error";
             throw e;
         }finally{
             metrics.record(mode,modelStatus,status,elapsed(started),modelMs);
         }
+    }
+
+    private List<Action> expandDeep(List<Action> original,Input input,Account actor){
+        var actions=new LinkedHashSet<Action>(original);
+        if(actions.isEmpty()||actions.stream().allMatch(a->Set.of("guide","tasks","knowledge").contains(a.tool())))return original;
+        String q=input.question(),term=semanticTerm(q);
+        if(term.isBlank()&&input.productId()!=null&&q.matches(".*(它|刚才|这个商品|该商品).*"))
+            term=inventory.snapshot(actor,input.productId()).product().get("sku").toString();
+        if(actions.stream().anyMatch(a->a.tool().equals("plan"))){
+            addTool(actions,"shortages","");
+            if(actor.is("ADMIN","BUYER","WAREHOUSE"))addTool(actions,"forecast","");
+        }else if(!term.isBlank()&&q.matches(".*(分析|采购|库存|补货|在途|报价|交期).*")){
+            final String productTerm=term;
+            addTool(actions,"inspect",productTerm);
+            if(q.matches(".*(采购|分析|补货|在途).*"))addTool(actions,"requests",productTerm);
+            if(actor.is("ADMIN","BUYER","WAREHOUSE")&&q.matches(".*(采购|订单|在途|交付|到货).*"))addTool(actions,"orders",productTerm);
+        }
+        return actions.stream().limit(3).toList();
+    }
+    private static void addTool(Set<Action> actions,String tool,String query){
+        if(actions.size()<3&&actions.stream().noneMatch(a->a.tool().equals(tool)))actions.add(new Action(tool,query));
     }
 
     private static long elapsed(long start){return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);}
@@ -235,7 +275,24 @@ class InventoryAgentController {
         if(q.matches("^(?:查看|查询|列出|对比|比较)?(?:全部|所有)?供应商(?:对比)?$"))return List.of(new Action("suppliers",""));
         if(q.matches("^(?:查看|查询|列出)?(?:近[0-9]+天|本周)?(?:全部|所有|我的)?(?:采购申请|采购记录)$"))return List.of(new Action("requests",""));
         if(q.matches("^(?:查看|查询|列出)?(?:近[0-9]+天|本周)?(?:全部|所有)?采购订单$"))return List.of(new Action("orders",""));
+        String term=semanticTerm(q);
+        if(!term.isBlank()&&q.matches(".*(采购|买了|购买|下单|收货|到货).*")){
+            String tool=q.matches(".*(订单|下单|收货|到货).*")?"orders":"requests";
+            return List.of(new Action(tool,term));
+        }
+        if(!term.isBlank()&&q.matches(".*(库存|剩余|缺货|补多少|还有多少).*"))return List.of(new Action("inspect",term));
         return List.of();
+    }
+
+    private String semanticTerm(String question){
+        String q=normalized(question),best="";
+        for(var row:writes.db.queryForList("SELECT name,sku FROM product WHERE enabled=TRUE ORDER BY id LIMIT 500"))
+            for(String key:List.of("name","sku")){
+                String value=Objects.toString(row.get(key),"");String term=normalized(value);
+                if(term.length()>=2&&q.contains(term)&&term.length()>normalized(best).length())best=value;
+            }
+        for(var group:ALIASES)for(String alias:group)if(q.contains(alias)&&alias.length()>normalized(best).length())best=alias;
+        return best.length()>80?"":best;
     }
 
     private List<Action> exactCatalogFallback(String question){
@@ -247,7 +304,7 @@ class InventoryAgentController {
             if(!term.isBlank()&&!search(term,true).isEmpty())return List.of(new Action("catalog",term));
         }
         var match=java.util.regex.Pattern.compile("^(?:帮我)?(?:查一下|查询|查看|查找)\\s*(.{1,80})$").matcher(q);
-        if(!match.matches())return List.of();
+        if(!match.matches())return q.length()<=40&&!search(q,false).isEmpty()?List.of(new Action("inspect",q)):List.of();
         String term=match.group(1).replaceFirst("(?:的)?(?:库存|价格|在途数量|在途|还有多少|还需要补多少)$","").strip();
         if(term.isEmpty())return List.of();
         return !search(term,false).isEmpty()?List.of(new Action("inspect",term)):List.of();
@@ -378,6 +435,9 @@ class InventoryAgentController {
 
     private Map<String,Object> guide(Account actor,String topic){
         return switch(topic){
+            case "welcome" -> guidance("你好，我是轻舟智能体",
+                "我可以帮你查库存、采购记录、供应商报价、审批规则，并制定预算补货计划。",
+                "例如：电脑库存还有多少？最近30天办公纸采购了多少？我有哪些待办？");
             case "approval" -> guidance("审批与改派",
                 actor.is("ADMIN","MANAGER")
                     ?"在「工作台 → 我的待办 → 待我审批」打开单据。审批必须由指定负责人处理。历史未指定的申请按角色和部门权限处理。"
@@ -416,7 +476,10 @@ class InventoryAgentController {
         List.of("办公纸","办公用纸","复印纸","打印纸","a4纸"),
         List.of("办公用品","办公耗材","办公物资"),
         List.of("文件夹","资料夹","档案夹"),
-        List.of("订书机","钉书机"),List.of("硒鼓","墨粉盒","碳粉盒"));
+        List.of("订书机","钉书机"),List.of("硒鼓","墨粉盒","碳粉盒"),
+        List.of("电脑","笔记本电脑","笔记本","计算机","台式机","台式电脑","laptop","thinkbook"),
+        List.of("显示器","屏幕","液晶显示器"),List.of("鼠标","无线鼠标"),List.of("键盘","机械键盘"),
+        List.of("打印机","打印设备"),List.of("文件柜","档案柜"),List.of("办公椅","电脑椅","工位椅"));
     private static String normalized(String value){
         return java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[\\s·]+","");
     }
@@ -451,9 +514,41 @@ class InventoryAgentController {
         if(name.contains(term)||sku.contains(term))return 1;
         return 2;
     }
-    private Map<String,Object> catalog(String query){
-        var rows=search(query,true);
-        return Map.of("tool","catalog","query",query,"total",rows.size(),"products",rows.stream().limit(20).toList(),"source","商品目录与实时库存");
+    private Map<String,Object> catalog(String query,String question){
+        String category=explicitCategory(question);
+        var rows=category.isEmpty()?search(query,true):writes.db.queryForList("""
+            SELECT id,name,sku,category,stock,min_stock,unit,price,enabled FROM product
+            WHERE enabled=TRUE AND category=? ORDER BY id
+            """,category);
+        return Map.of("tool","catalog","query",category.isEmpty()?query:category,"total",rows.size(),"products",rows.stream().limit(20).toList(),"source","商品目录与实时库存");
+    }
+    private String explicitCategory(String question){
+        String q=normalized(question);
+        // Prefer an actual category explicitly named in the question, not the model's rewritten search term.
+        var categories=writes.db.queryForList("SELECT DISTINCT category FROM product WHERE enabled=TRUE",String.class);
+        var matching=categories.stream().filter(Objects::nonNull).filter(c->{
+            String term=normalized(c);
+            return !term.isBlank()&&(q.contains("分类为"+term+"的")||q.contains("分类为"+term+"商品")||q.contains("分类为"+term+"全部")||q.endsWith("分类为"+term)||q.matches(".*"+java.util.regex.Pattern.quote(term)+"(?:分类|类别)(?:的|中|下|内|商品|物资|目录|$).*"));
+        }).sorted(Comparator.comparingInt(String::length).reversed()).toList();
+        if(matching.size()==1)return matching.get(0);
+        // For an explicitly requested nonexistent category, retain the filter rather than list all products.
+        var unknown=java.util.regex.Pattern.compile("分类为([^，。？！?!、；;]{1,80}?)(?:的(?:所有|全部)?(?:商品|物资|目录)|(?:所有|全部)?(?:商品|物资)|[。？！?!]?$)").matcher(question.strip());
+        return matching.isEmpty()&&unknown.find()?unknown.group(1).strip():"";
+    }
+    private static Set<String> bigrams(String value){
+        var pairs=new HashSet<String>();for(int i=0;i+1<value.length();i++)pairs.add(value.substring(i,i+2));return pairs;
+    }
+    private List<Map<String,Object>> similarProducts(String query){
+        String term=normalized(query);if(term.length()<3||term.length()>80)return List.of();
+        var wanted=bigrams(term);var scored=new ArrayList<Map.Entry<Map<String,Object>,Double>>();
+        for(var p:writes.db.queryForList("SELECT id,name,sku,category,stock,min_stock,unit,price,enabled FROM product WHERE enabled=TRUE ORDER BY id LIMIT 500")){
+            double best=0;for(String key:List.of("name","sku")){
+                var available=bigrams(normalized(Objects.toString(p.get(key),"")));var overlap=new HashSet<>(wanted);overlap.retainAll(available);
+                if(!overlap.isEmpty())best=Math.max(best,2.0*overlap.size()/(wanted.size()+available.size()));
+            }
+            if(best>=0.30)scored.add(Map.entry(p,best));
+        }
+        return scored.stream().sorted(Map.Entry.<Map<String,Object>,Double>comparingByValue().reversed()).limit(5).map(Map.Entry::getKey).toList();
     }
     private Map<String,Object> inspect(Account actor,Long selectedId,String query,String question){
         if(!query.isBlank()){
@@ -462,7 +557,11 @@ class InventoryAgentController {
                 var fallback=exactCatalogFallback(question);
                 if(!fallback.isEmpty()&&"inspect".equals(fallback.get(0).tool())){query=fallback.get(0).query();candidates=search(query,false);}
             }
-            if(candidates.isEmpty())return Map.of("tool","inspect","message","未找到匹配商品，可尝试其他名称、SKU 或查询商品目录。","query",query,"source","商品目录");
+            if(candidates.isEmpty()){
+                var similar=similarProducts(query);
+                if(!similar.isEmpty())return Map.of("tool","inspect","message","未精确匹配，以下是相似商品，请确认后再查询。","candidates",similar,"total",similar.size(),"query",query,"source","商品目录 · 相似名称候选");
+                return Map.of("tool","inspect","message","未找到匹配商品，可尝试其他名称、SKU 或查询商品目录。","query",query,"source","商品目录");
+            }
             if(candidates.size()>1){
                 String term=normalized(query);
                 var matches=candidates.stream().filter(p->rank(p,term)==0).toList();

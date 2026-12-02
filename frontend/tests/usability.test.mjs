@@ -111,3 +111,18 @@ test('agent accepts a follow-up before history finishes saving and orders the sn
  assert.deepEqual(saved,[1,2]);assert.equal(s.pendingSaves,0);assert.equal(s.saved,true)
  unmount()
 })
+test('agent switches modes and allows extra time for deep verification',async()=>{
+ globalThis.componentApi=async()=>({cap:5000})
+ const calls=[]
+ globalThis.componentPost=async(path,body,key,timeout)=>{calls.push({body,timeout});return {status:'ready',mode:body.mode,results:[],verification:{status:'verified',checks:[]}}}
+ const {state:s,unmount}=await mount('InventoryAgent',{canDraft:true})
+ await s.ask('库存')
+ s.mode='deep'
+ await s.ask('分析库存与采购')
+ assert.equal(calls[0].body.mode,'fast')
+ assert.equal(calls[0].timeout,20000)
+ assert.equal(calls[1].body.mode,'deep')
+ assert.equal(calls[1].timeout,55000)
+ assert.equal(s.turns[1].answer.verification.status,'verified')
+ unmount()
+})

@@ -44,6 +44,9 @@ final class AgentBusinessSearch {
         return a.is("EMPLOYEE")?"仅本人申请":a.is("MANAGER")?"本部门及明确指派给本人审批的申请":"当前角色可见的全部记录";
     }
     Map<String,Object> records(Account actor,Filter filter,List<Long> productIds){
+        return records(actor,filter,productIds,false);
+    }
+    Map<String,Object> records(Account actor,Filter filter,List<Long> productIds,boolean verify){
         boolean orders=filter.tool().equals("orders");
         String tool=filter.tool(),title=orders?"采购订单检索":"采购申请检索";
         if(orders&&!actor.is("ADMIN","BUYER","WAREHOUSE"))
@@ -73,8 +76,22 @@ final class AgentBusinessSearch {
         var rows=writes.db.queryForList("SELECT "+alias+".number AS number,"+state+" AS state,"+amount+" AS amount,"+alias+".created_at AS created_at, "+(orders?"s.name AS counterpart":"u.department AS counterpart")+
             ",(SELECT MIN(l.product_name) FROM "+line+" l WHERE l."+foreign+"="+alias+".id) AS product_name,(SELECT COUNT(*) FROM "+line+" l WHERE l."+foreign+"="+alias+".id) AS line_count"+
             from+where+" ORDER BY "+alias+".created_at DESC,"+alias+".id DESC LIMIT 20",args.toArray());
-        return Map.of("tool",tool,"title",title,"total",summary.get("total"),"amount",summary.get("amount"),"rows",rows,
-            "scope",orders?"当前角色可见的采购订单":scope(actor),"source",orders?"采购订单及历史订单明细":"采购申请及历史申请明细","filter",filter);
+        var result=new LinkedHashMap<String,Object>();result.put("tool",tool);result.put("title",title);result.putAll(summary);result.put("rows",rows);
+        result.put("scope",orders?"当前角色可见的采购订单":scope(actor));result.put("source",orders?"采购订单及历史订单明细":"采购申请及历史申请明细");result.put("filter",filter);
+        if(!productIds.isEmpty()){
+            var productArgs=new ArrayList<Object>(args);productArgs.addAll(productIds);
+            String marks=String.join(",",Collections.nCopies(productIds.size(),"?"));
+            result.put("productTotals",writes.db.queryForList("SELECT detail.sku,detail.product_name,detail.unit,SUM(detail.quantity) AS quantity,SUM(detail.quantity*detail.unit_price) AS amount"+from+
+                " JOIN "+line+" detail ON detail."+foreign+"="+alias+".id"+where+" AND detail.product_id IN ("+marks+") GROUP BY detail.sku,detail.product_name,detail.unit ORDER BY detail.sku",productArgs.toArray()));
+        }
+        if(verify){
+            var check=writes.db.queryForMap("SELECT COUNT(DISTINCT "+alias+".id) AS total,COALESCE(SUM(detail.quantity*detail.unit_price),0) AS amount"+from+
+                " LEFT JOIN "+line+" detail ON detail."+foreign+"="+alias+".id"+where,args.toArray());
+            boolean ok=new java.math.BigDecimal(summary.get("amount").toString()).compareTo(new java.math.BigDecimal(check.get("amount").toString()))==0
+                &&((Number)summary.get("total")).longValue()==((Number)check.get("total")).longValue();
+            result.put("verification",Map.of("status",ok?"verified":"mismatch","message",ok?"整单金额与明细独立聚合、单据数量一致":"两次聚合结果不一致，数据可能在查询期间变化，请重新查询"));
+        }
+        return result;
     }
 
     Map<String,Object> suppliers(Account actor,Filter filter){
