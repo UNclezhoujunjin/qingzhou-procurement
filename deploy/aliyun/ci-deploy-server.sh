@@ -29,3 +29,4 @@ actual=$(sha256sum /opt/qingzhou/app.jar | cut -d ' ' -f 1)
 systemctl is-active --quiet qingzhou
 curl --fail --silent --max-time 5 http://127.0.0.1:8080/actuator/health | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'
 printf 'DEPLOYED_SHA256=%s\n' "$actual"
+/usr/bin/bash /usr/local/libexec/qingzhou-update-public-demo
