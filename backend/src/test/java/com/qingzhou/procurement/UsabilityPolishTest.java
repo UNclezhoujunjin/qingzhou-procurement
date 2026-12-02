@@ -29,6 +29,20 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void conversationHistoryIsPrivateAndCanBeResumed() throws Exception {
+        String id=UUID.randomUUID().toString(),path="/api/agent/conversations/"+id;
+        String payload="{\"turns\":[{\"question\":\"查询库存\",\"answer\":{\"status\":\"ready\",\"results\":[]}}],\"previousQuestion\":\"查询库存\",\"selected\":null}";
+        mvc.perform(put(path).with(user("admin")).with(csrf()).contentType("application/json").content(payload)).andExpect(status().isOk());
+        mvc.perform(get("/api/agent/conversations").with(user("admin"))).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(id));
+        mvc.perform(get(path).with(user("admin"))).andExpect(status().isOk()).andExpect(jsonPath("$.turns[0].question").value("查询库存"));
+        mvc.perform(get(path).with(user("employee"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/agent/conversations").with(user("employee"))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        db.update("UPDATE app_user SET auth_epoch=auth_epoch+1 WHERE id=1");
+        mvc.perform(get(path).with(user("admin"))).andExpect(status().isNotFound());
+        db.update("UPDATE app_user SET auth_epoch=auth_epoch-1 WHERE id=1");
+        mvc.perform(delete(path).with(user("admin")).with(csrf())).andExpect(status().isOk());
+        mvc.perform(get(path).with(user("admin"))).andExpect(status().isNotFound());
+    }
     @Test void lowStockNoticeLinksToExactProduct() {
         notifications.lowStock(Map.of("id",1L,"name","测试物资","unit","件","min_stock",5),5,4);
         var notice=db.queryForMap("SELECT target_type,target_id FROM app_notification WHERE user_id=1 AND title='库存低于安全线' AND body LIKE '测试物资%'");

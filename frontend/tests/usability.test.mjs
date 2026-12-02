@@ -11,6 +11,7 @@ const mockUrl=url(`export class ApiError extends Error {constructor(status){supe
 export const api=(...a)=>globalThis.componentApi(...a);
 export const post=(...a)=>globalThis.componentPost(...a);
 export const put=(...a)=>globalThis.componentPut(...a);
+export const requestTypeLabel=value=>value||'历史未分类';
 export const csrf=async()=>{};`)
 const {ApiError}=await import(mockUrl)
 const renderer=createRenderer({
@@ -74,5 +75,39 @@ test('warehouse preview uses source and destination quantities, not global stock
  assert.equal(s.form.productId,7);assert.equal(s.available,10);assert.equal(s.targetQuantity,4)
  s.form.quantity=11;assert.equal(s.previewValid,false)
  s.form.quantity=3;assert.equal(s.previewValid,true)
+ unmount()
+})
+test('agent conversation resumes the previous query and demo history stays in the tab',async()=>{
+ const memory=new Map()
+ globalThis.sessionStorage={getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)}
+ globalThis.componentApi=async()=>({cap:5000})
+ let sent=[]
+ globalThis.componentPost=async(path,body)=>{sent.push({path,body});return {status:'ready',results:[{tool:'requests',filter:{tool:'requests',query:'办公纸',status:'',days:30}}]}}
+ const {state:s,unmount}=await mount('InventoryAgent',{canDraft:true,scope:'test-demo',publicDemo:true})
+ await s.ask('查询办公纸采购记录')
+ assert.equal(s.history.length,1);assert.equal(s.saved,true)
+ const old=s.conversationId;s.clearConversation()
+ assert.equal(s.turns.length,0)
+ await s.loadConversation(old)
+ assert.equal(s.turns.length,1);assert.equal(s.context.query,'办公纸')
+ await s.ask('这批总金额是多少')
+ assert.equal(sent[1].body.context.query,'办公纸');assert.equal(s.turns.length,2)
+ assert.ok(sent.every(x=>x.path==='/inventory/agent'))
+ unmount();delete globalThis.sessionStorage
+})
+test('agent accepts a follow-up before history finishes saving and orders the snapshots',async()=>{
+ globalThis.componentApi=async path=>path==='/budget-policy'?{cap:5000}:[]
+ let sent=0,finish
+ const saved=[]
+ globalThis.componentPost=async()=>{sent++;return {status:'ready',results:[]}}
+ globalThis.componentPut=async(path,body)=>{saved.push(body.turns.length);if(saved.length===1)await new Promise(resolve=>{finish=resolve});return {id:path}}
+ const {state:s,unmount}=await mount('InventoryAgent',{canDraft:true,scope:'test-account',publicDemo:false})
+ s.toolsOpen=true
+ let first=s.ask('第一个问题');await settle()
+ assert.equal(s.busy,false);assert.equal(s.pendingSaves,1);assert.equal(s.toolsOpen,false)
+ let second=s.ask('追问');await settle()
+ assert.equal(sent,2);assert.deepEqual(saved,[1])
+ finish();await Promise.all([first,second])
+ assert.deepEqual(saved,[1,2]);assert.equal(s.pendingSaves,0);assert.equal(s.saved,true)
  unmount()
 })
