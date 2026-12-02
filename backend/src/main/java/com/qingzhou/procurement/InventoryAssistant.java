@@ -25,6 +25,7 @@ class InventoryAssistant {
     private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private final Semaphore slots=new Semaphore(2);
     private final AtomicLong nextCall=new AtomicLong();
+    private final AtomicLong nextAnalysisCall=new AtomicLong();
 
     InventoryAssistant(ObjectMapper json,
         @Value("${QINGZHOU_AI_API_KEY:}") String key,
@@ -66,16 +67,28 @@ class InventoryAssistant {
 
 
     Reply complete(String prompt,Map<String,Object> context){
+        return completeBounded(prompt,context,nextCall,15,false);
+    }
+    Reply completeAnalysis(String prompt,Map<String,Object> context){
+        return completeBounded(prompt,context,nextAnalysisCall,5,false);
+    }
+    Reply completeDeep(String prompt,Map<String,Object> context){
+        return completeBounded(prompt,context,nextCall,20,true);
+    }
+    Reply completeDeepAnalysis(String prompt,Map<String,Object> context){
+        return completeBounded(prompt,context,nextAnalysisCall,18,true);
+    }
+    private Reply completeBounded(String prompt,Map<String,Object> context,AtomicLong limiter,int timeout,boolean deep){
         if(key.isBlank())return new Reply("","","unconfigured");
         if(!slots.tryAcquire())return new Reply("","","busy");
         try{
             long now=System.currentTimeMillis();
-            long next=nextCall.get();
-            if(now<next||!nextCall.compareAndSet(next,now+1500))return new Reply("","","busy");
+            long next=limiter.get();
+            if(now<next||!limiter.compareAndSet(next,now+1500))return new Reply("","","busy");
             URI uri=URI.create(endpoint);
             if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null)return new Reply("","","unavailable");
-            String body=json.writeValueAsString(requestBody(uri,prompt,context));
-            var request=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15))
+            String body=json.writeValueAsString(requestBody(uri,prompt,context,deep));
+            var request=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(timeout))
                 .header("Authorization","Bearer "+key).header("Content-Type","application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
@@ -118,15 +131,19 @@ class InventoryAssistant {
     }
 
     Map<String,Object> requestBody(URI uri,String prompt,Map<String,Object> context) throws com.fasterxml.jackson.core.JsonProcessingException {
+        return requestBody(uri,prompt,context,false);
+    }
+    Map<String,Object> requestBody(URI uri,String prompt,Map<String,Object> context,boolean deep) throws com.fasterxml.jackson.core.JsonProcessingException {
         var body=new LinkedHashMap<String,Object>();
         body.put("model",model);
-        body.put("max_tokens",1024);
+        body.put("max_tokens",deep?4096:1024);
         body.put("temperature",0.2);
         body.put("messages",List.of(Map.of("role","system","content",prompt),
             Map.of("role","user","content",json.writeValueAsString(context))));
         if("api.deepseek.com".equalsIgnoreCase(uri.getHost())&&
             ("deepseek-flash".equals(model)||"deepseek-v4-pro".equals(model))){
-            body.put("thinking",Map.of("type","disabled"));
+            body.put("thinking",Map.of("type",deep?"enabled":"disabled"));
+            if(deep)body.put("reasoning_effort","high");
             body.put("response_format",Map.of("type","json_object"));
         }
         return body;

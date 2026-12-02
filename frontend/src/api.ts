@@ -30,7 +30,7 @@ export async function csrf() {
   if(!res.ok) throw new Error('暂时无法连接服务，请确认后端已启动')
   csrfToken=(await res.json()).token
 }
-export async function api<T>(path:string, options:RequestInit={}):Promise<T> {
+export async function api<T>(path:string, options:RequestInit={},timeoutMs=20000):Promise<T> {
   const headers=new Headers(options.headers)
   if(options.body && !(options.body instanceof URLSearchParams) && !(options.body instanceof FormData)) headers.set('Content-Type','application/json')
   if(options.method && options.method!=='GET') {
@@ -38,7 +38,7 @@ export async function api<T>(path:string, options:RequestInit={}):Promise<T> {
     headers.set('X-CSRF-TOKEN',csrfToken)
   }
   let res:Response
-  try {res=await fetch('/api'+path,{...options,headers,credentials:'same-origin',signal:AbortSignal.timeout(20000)})}
+  try {res=await fetch('/api'+path,{...options,headers,credentials:'same-origin',signal:AbortSignal.timeout(timeoutMs)})}
   catch {throw new ApiError(options.method&&options.method!=='GET'?'连接中断，提交结果尚未确认。请查询结果，勿修改内容后重复提交。':'读取超时，请检查网络后重试',0,!!options.method&&options.method!=='GET',headers.get('Idempotency-Key')||'')}
   if(!res.ok) {
     const data=await res.json().catch(()=>({message:'服务暂时不可用，请稍后重试'}))
@@ -48,8 +48,8 @@ export async function api<T>(path:string, options:RequestInit={}):Promise<T> {
   if(res.status===204)return undefined as T
   try{return await res.json()}catch{throw new ApiError('响应读取中断，请核对操作结果',0,!!options.method&&options.method!=='GET',headers.get('Idempotency-Key')||'')}
 }
-export async function post<T>(path:string, body?:unknown, key?:string):Promise<T> {
-  return api<T>(path,{method:'POST',body:body===undefined?undefined:JSON.stringify(body),headers:key?{'Idempotency-Key':key}:undefined})
+export async function post<T>(path:string, body?:unknown, key?:string,timeoutMs=20000):Promise<T> {
+  return api<T>(path,{method:'POST',body:body===undefined?undefined:JSON.stringify(body),headers:key?{'Idempotency-Key':key}:undefined},timeoutMs)
 }
 export async function put<T>(path:string, body:unknown):Promise<T> {
   return api<T>(path,{method:'PUT',body:JSON.stringify(body)})

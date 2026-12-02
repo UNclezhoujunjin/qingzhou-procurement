@@ -25,17 +25,19 @@ type Result=
  | ({tool:'forecast'}&Insight)
  | ({tool:'report'}&Insight)
  | {tool:'knowledge';status:string;answer:string;sources:{id:string;title:string;source:string;text:string}[]}
- | {tool:'requests'|'orders';title:string;message?:string;total?:number;amount?:number;rows?:RecordRow[];source?:string;scope?:string;filter?:BusinessFilter}
+ | {tool:'requests'|'orders';title:string;message?:string;total?:number;amount?:number;rows?:RecordRow[];productTotals?:{sku:string;product_name:string;quantity:number;unit:string;amount:number}[];source?:string;scope?:string;filter?:BusinessFilter}
  | {tool:'suppliers';title:string;message?:string;rows?:SupplierRow[];source?:string;scope?:string;summary?:string;filter?:BusinessFilter}
  | ({tool:'quotes';title:string;message?:string;candidates?:CatalogItem[]}&Partial<QuoteResult>)
  | Plan
-type Answer={status:string;results:Result[];modelStatus?:string;trace?:Trace[];elapsedMs?:number;modelElapsedMs?:number}
+type Mode='fast'|'deep'
+type Answer={status:string;results:Result[];modelStatus?:string;trace?:Trace[];elapsedMs?:number;modelElapsedMs?:number;mode?:Mode;verification?:{status:string;checks:{ref:string;tool:Tool;status:string;message:string}[]};analysis?:{text:string;status:string;references:string[];verifiedClaims?:{ref:string;field:string;label:string;value:string}[]}}
 const props=defineProps<{canDraft:boolean;scope?:string;publicDemo?:boolean}>()
 const emit=defineEmits<{draft:[product:Product,reason:string];purchase:[productId:number];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean]}>()
 const text=ref('')
 const composerInput=ref<HTMLTextAreaElement|null>(null)
 watch(text,async()=>{await nextTick();const el=composerInput.value;if(!el?.style)return;el.style.height='auto';el.style.height=Math.min(108,Math.max(34,el.scrollHeight))+'px'})
-const turns=ref<{question:string;answer?:Answer;error?:string}[]>([])
+const mode=ref<Mode>('fast')
+const turns=ref<{question:string;mode?:Mode;answer?:Answer;error?:string}[]>([])
 const selected=ref<Candidate|null>(null)
 const previousQuestion=ref('')
 const context=ref<BusinessFilter>()
@@ -136,13 +138,13 @@ async function ask(question:string,tool?:Tool,productId=selected.value?.id,query
  restored.value=false;saved.value=false;toolsOpen.value=false
  busy.value=true
  emit('busy',true)
- const entry={question:content} as (typeof turns.value)[number]
+ const entry={question:content,mode:mode.value} as (typeof turns.value)[number]
  turns.value.push(entry)
  const index=turns.value.length-1
  text.value=''
  void scrollToLatest()
  try{
-  const answer=await post<Answer>('/inventory/agent',{question:content,tool,productId,previousQuestion:previousQuestion.value,context:queryContext,planOptions:tool==='plan'?planOptions.value:undefined})
+  const answer=await post<Answer>('/inventory/agent',{question:content,tool,productId,previousQuestion:previousQuestion.value,context:queryContext,planOptions:tool==='plan'?planOptions.value:undefined,mode:entry.mode},undefined,entry.mode==='deep'?55000:20000)
   turns.value[index].answer=answer
   if(answer.results.length)previousQuestion.value=content
   if(answer.results.length)context.value=undefined
@@ -180,7 +182,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
   <small class="muted">最多保存 12 个会话，每个 20 轮。</small>
  </aside>
  <div class="agent-body agent-main">
-  <header class="agent-workspace-header"><div><h2>轻舟智能体</h2><p>查询采购与库存 · 从分析到行动</p></div><div class="agent-head-actions"><span v-if="turns.length" class="agent-save-state">{{busy?'正在查询':pendingSaves?'保存中':saved?'已保存':'待保存'}}</span><button class="btn agent-history-toggle" @click="historyOpen=!historyOpen">历史</button><button class="btn compact" :disabled="busy||historyBusy||pendingSaves>0" @click="clearConversation">＋ 新对话</button></div></header>
+  <header class="agent-workspace-header"><div><h2>轻舟智能体</h2><p>查询采购与库存 · 从分析到行动</p></div><div class="agent-head-actions"><div class="agent-mode" role="group" aria-label="分析模式"><button :aria-pressed="mode==='fast'" :disabled="busy" @click="mode='fast'" title="用于简单查询">快速</button><button :aria-pressed="mode==='deep'" :disabled="busy" @click="mode='deep'" title="多工具协同查询和数据核验">深度分析</button></div><span v-if="turns.length" class="agent-save-state">{{busy?'正在查询':pendingSaves?'保存中':saved?'已保存':'待保存'}}</span><button class="btn agent-history-toggle" @click="historyOpen=!historyOpen">历史</button><button class="btn compact" :disabled="busy||historyBusy||pendingSaves>0" @click="clearConversation">＋ 新对话</button></div></header>
   <p v-if="historyError" class="form-error" role="alert">{{historyError}} <button v-if="turns.length&&!saved" class="btn compact" :disabled="busy||pendingSaves>0" @click="saveHistory">重试保存</button></p>
   <p v-if="restored" class="form-hint">正在查看历史查询快照，数据可能已变化。可继续提问获取最新数据。</p>
   <div v-if="turns.length&&(context||selected)" class="agent-context"><span>{{context?toolNames[context.tool]+' · '+filterDescription(context):selected?.name+' · '+selected?.sku}}</span><span>{{turns.length}} / 20 轮</span></div>
@@ -197,15 +199,21 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
    <section v-for="(turn,index) in turns" :key="index" class="agent-turn">
     <div class="agent-question"><span>你</span><strong>{{turn.question}}</strong></div>
     <p v-if="turn.error" class="form-error">{{turn.error}}</p>
-    <p v-else-if="!turn.answer" class="agent-thinking" role="status"><span></span>正在理解问题或读取数据…</p>
+    <p v-else-if="!turn.answer" class="agent-thinking" role="status"><span></span>{{turn.mode==='deep'?'深度分析中，查询与核验可能需要更长时间…':'正在理解问题或读取数据…'}}</p>
     <template v-else>
      <p v-if="turn.answer.status==='fallback'" class="form-hint">模型暂时无法处理，已通过系统直接查询返回结果。{{failures[turn.answer.modelStatus||'']||''}}</p>
-     <p v-if="!turn.answer.results.length" class="form-hint">{{turn.answer.status==='ready'?'暂未识别出可用操作。可以提供商品名称或 SKU，或问当前有哪些待办。':failures[turn.answer.status]||'暂时无法连接模型，可以使用快捷查询。'}}</p>
-     <div class="agent-response-label">轻舟智能体 · 业务分析</div>
+     <p v-if="!turn.answer.results.length&&turn.answer.status!=='ready'" class="form-hint">{{failures[turn.answer.status]||'暂时无法连接模型，可以使用快捷查询。'}}</p>
+     <div class="agent-response-label">轻舟智能体 · {{turn.answer.mode==='deep'?'深度分析':'快速查询'}}</div>
+     <details v-if="turn.answer.verification&&turn.answer.verification.status!=='not_requested'" class="agent-trace" :open="turn.answer.verification.status==='mismatch'">
+      <summary>数据核验 · {{turn.answer.verification.status==='verified'?'已通过':turn.answer.verification.status==='mismatch'?'存在不一致，请重新查询':'部分核验'}}</summary>
+      <p v-for="check in turn.answer.verification.checks" :key="check.ref">{{check.ref}} · {{toolNames[check.tool]}}：{{check.message}}</p>
+     </details>
+     <div v-if="turn.answer.analysis?.verifiedClaims?.length" class="agent-narrative"><strong>已核对的证据字段</strong><p v-for="claim in turn.answer.analysis.verifiedClaims" :key="claim.ref+claim.field">{{claim.label}}：{{claim.value}}（{{claim.ref}}）</p></div>
+     <div v-if="turn.answer.analysis&&(turn.answer.analysis.status==='clarify'||turn.answer.results.some(r=>!['guide','knowledge','tasks'].includes(r.tool)))" class="agent-narrative"><p>{{turn.answer.analysis.text}}</p><small>{{turn.answer.analysis.status==='model'?'AI 综合分析':turn.answer.analysis.status==='clarify'?'等待补充信息':'系统查询摘要'}}<span v-if="turn.answer.analysis.references.length"> · 依据 {{turn.answer.analysis.references.join('、')}}（对应下方工具结果）</span></small></div>
      <details v-if="turn.answer.trace?.length" class="agent-trace">
       <summary>查询执行记录 · {{turn.answer.trace.length}} 项工具<span v-if="turn.answer.elapsedMs!==undefined"> · {{turn.answer.elapsedMs}} ms</span></summary>
       <p class="small-copy muted">{{turn.answer.modelStatus==='not_called'?'系统直接处理':turn.answer.modelStatus==='ready'?'模型完成工具选择':'模型未正常返回，使用可用的系统查询'}}<span v-if="turn.answer.modelElapsedMs!==undefined"> · 模型耗时 {{turn.answer.modelElapsedMs}} ms</span></p>
-      <div v-for="(step,i) in turn.answer.trace" :key="i" class="agent-trace-step"><b>{{i+1}}. {{toolNames[step.tool]}}</b><span>{{step.status==='completed'?'已执行':'有提示'}} · {{step.elapsedMs}} ms</span><small>{{step.source}} · 返回 {{step.count}} 条<span v-if="step.query"> · 关键词：{{step.query}}</span></small></div>
+      <div v-for="(step,i) in turn.answer.trace" :key="i" class="agent-trace-step"><b>T{{i+1}} · {{toolNames[step.tool]}}</b><span>{{step.status==='completed'?'已执行':'有提示'}} · {{step.elapsedMs}} ms</span><small>{{step.source}} · 返回 {{step.count}} 条<span v-if="step.query"> · 关键词：{{step.query}}</span></small></div>
      </details>
      <div v-for="(result,n) in turn.answer.results" :key="n" class="history-entry">
       <template v-if="result.tool==='inspect'">
@@ -221,7 +229,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
         <div class="agent-chart" aria-label="当前库存与安全库存比较"><div><span>当前库存</span><i><b :style="{width:bar(result.facts.stock,maximum([result.facts.stock,result.product.min_stock]))}"/></i><strong>{{result.facts.stock}}</strong></div><div><span>安全库存</span><i><b class="benchmark" :style="{width:bar(result.product.min_stock,maximum([result.facts.stock,result.product.min_stock]))}"/></i><strong>{{result.product.min_stock}}</strong></div></div>
         <p>距安全库存差 {{result.facts.gap}} {{result.facts.unit}}；参考单价 {{money(result.product.price)}}。</p>
         <details class="agent-result-details"><summary>查看补货建议依据</summary><p>{{result.product.category}} · 可见待到货 {{result.facts.inbound}}、待审批 {{result.facts.pending}}、待下单 {{result.facts.approved}} {{result.facts.unit}}。建议量已扣减上述待办及在途数量。</p></details>
-        <div class="row-actions"><button v-if="props.canDraft&&result.product.enabled&&result.facts.suggested>0" class="btn primary" :disabled="busy" @click="emit('draft',result.product,'')">带入补货表单</button><button v-if="props.canDraft&&result.product.enabled" class="btn" :disabled="busy" @click="emit('purchase',result.product.id)">填写普通采购草稿</button></div>
+        <div class="row-actions"><button v-if="props.canDraft&&result.product.enabled&&result.facts.suggested>0" class="btn primary" :disabled="busy||turn.answer.verification?.status==='mismatch'" @click="emit('draft',result.product,'')">带入补货表单</button><button v-if="props.canDraft&&result.product.enabled" class="btn" :disabled="busy||turn.answer.verification?.status==='mismatch'" @click="emit('purchase',result.product.id)">填写普通采购草稿</button></div>
         <div class="agent-recommend"><span>建议下一步</span><button class="btn row-action" :disabled="busy" @click="ask('查询 '+result.product!.sku+' 的采购记录','requests',undefined,{tool:'requests',query:result.product!.sku,status:'',days:30})">查看相关采购记录</button><button v-if="result.facts.suggested>0" class="btn row-action" :disabled="busy" @click="ask('制定本周补货计划，预算5000元','plan')">制定补货计划</button></div>
        </template>
       </template>
@@ -237,6 +245,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
        <template v-else>
         <p class="agent-search-source">{{result.source}} · {{result.scope}}<br/><span v-if="result.filter">{{filterDescription(result.filter)}}</span></p>
         <div class="agent-plan-summary"><div><small>匹配记录</small><strong>{{result.total}} 笔</strong></div><div><small>匹配单据整单金额</small><strong>{{money(result.amount||0)}}</strong></div></div>
+        <div v-if="result.productTotals?.length" class="agent-insight-table"><p><strong>匹配商品明细（非整单）</strong> · {{result.tool==='requests'?'申请量':'订单量'}}，不代表实收量</p><table><thead><tr><th>商品</th><th>数量</th><th>明细金额</th></tr></thead><tbody><tr v-for="row in result.productTotals" :key="row.sku"><td>{{row.product_name}} · {{row.sku}}</td><td>{{row.quantity}} {{row.unit}}</td><td>{{money(row.amount)}}</td></tr></tbody></table></div>
         <p v-if="!result.rows?.length" class="muted">当前范围没有匹配记录。</p>
         <div v-else class="agent-insight-table"><table><thead><tr><th>单号 / 商品</th><th>{{result.tool==='orders'?'供应商':'部门'}}</th><th>状态</th><th>金额</th><th>创建时间</th></tr></thead><tbody><tr v-for="row in result.rows" :key="row.number"><td>{{row.number}}<br/><small>{{row.product_name}}<span v-if="row.line_count>1"> 等 {{row.line_count}} 项</span></small></td><td>{{row.counterpart}}</td><td>{{states[row.state]||row.state}}</td><td>{{money(row.amount)}}</td><td>{{row.created_at}}</td></tr></tbody></table></div>
         <p class="small-copy muted">最多展示20笔；汇总包含所有匹配单据的完整金额，不代表实际付款。</p>
@@ -286,7 +295,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
         <p v-if="!result.rows.length">当前没有需要补货的商品。</p>
         <div v-if="result.rows.length" class="agent-insight-table"><table><thead><tr><th>商品</th><th>需求缺口</th><th>建议采购</th><th>预计金额</th><th>未覆盖</th></tr></thead><tbody><tr v-for="row in result.rows" :key="row.productId"><td>{{row.name}}<br/><small>{{row.sku}}</small></td><td>{{row.need}} {{row.unit}}</td><td><strong>{{row.quantity}} {{row.unit}}</strong></td><td>{{money(row.cost)}}</td><td>{{row.unfilled}} {{row.unit}}</td></tr></tbody></table></div>
         <details v-if="result.rows.length" class="agent-result-details"><summary>查看各商品计算依据</summary><div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p>交期 {{row.leadDays>=0?row.leadDays+' 天':'未登记或不可见'}} · {{row.historyEvents?'预计规划期领用 '+row.leadDemand+' '+row.unit:'无可用近期领用记录'}} · 单价 {{money(row.price)}}</p></div></details>
-        <button v-if="props.canDraft&&result.rows.some(r=>r.quantity>0)" class="btn primary" :disabled="busy" @click="fillPlan(result)">确认计划，填写采购申请</button>
+        <button v-if="props.canDraft&&result.rows.some(r=>r.quantity>0)" class="btn primary" :disabled="busy||turn.answer.verification?.status==='mismatch'" @click="fillPlan(result)">确认计划，填写采购申请</button>
         <p class="small-copy muted">确认后进入申请表，选择审批负责人并核对数量与实时价格，再提交审批。</p>
        </template>
       </template>
@@ -328,7 +337,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
   </details></section>
   <form class="agent-composer" @submit.prevent="ask(text)">
    <div class="agent-composer-actions"><button type="button" class="btn compact" :aria-expanded="toolsOpen" :disabled="busy" @click="toolsOpen=!toolsOpen" title="快捷工具">{{toolsOpen?'关闭工具':'＋ 工具'}}</button><label class="agent-input-label"><span class="sr-only">给轻舟智能体发消息</span><textarea ref="composerInput" v-model="text" rows="1" maxlength="300" :disabled="busy||historyBusy" placeholder="问一个采购或库存问题…" @keydown="onComposerKey"/></label><button class="btn primary compact" :disabled="busy||historyBusy||!text.trim()" title="Enter 发送，Shift + Enter 换行">{{busy?'查询中…':'发送 ↑'}}</button></div>
-   <p class="agent-disclaimer">问题可能发送至配置的模型服务，请勿输入密码或个人信息。</p>
+   <p class="agent-disclaimer">问题及必要业务摘要可能发送至配置的模型服务，请勿输入密码或个人信息。</p>
   </form>
  </div>
  </section>
@@ -351,8 +360,10 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
 .agent-composer{flex:none;border:1px solid #d7e2f4;border-radius:12px;padding:6px 10px;background:#fbfdff;margin:0 18px 8px}.agent-input-label{display:block;flex:1;min-width:0}.agent-input-label .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}.agent-composer textarea{display:block;width:100%;resize:none;height:34px;min-height:34px;max-height:108px;line-height:22px;border:0;background:transparent;outline:none!important;box-shadow:none!important;padding:6px 4px;font-size:15px}.agent-composer:focus-within{border-color:#a8bdf4}.agent-composer-actions{display:flex;align-items:flex-end;gap:8px;color:#657890}.agent-composer-actions>.btn{flex:none;white-space:nowrap}.agent-disclaimer{font-size:10px;line-height:1.4;color:#788a9f;margin:3px 0 0;text-align:center}
 .agent-chart{display:grid;gap:10px;margin:14px 0;padding:12px;background:#f6f9fe;border-radius:10px}.agent-chart>div{display:grid;grid-template-columns:minmax(90px,1.1fr) minmax(60px,2fr) auto;align-items:center;gap:10px;font-size:13px}.agent-chart i{display:block;background:#e2e9f5;border-radius:8px;height:10px;overflow:hidden}.agent-chart i b{display:block;height:100%;background:#3d67dd;border-radius:8px}.agent-chart i .benchmark{background:#8296b1}
 .agent-recommend{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}.agent-recommend>span{font-weight:600;color:#526a8e}
+.agent-narrative{background:#f7faff;border-left:3px solid #547ae4;padding:12px 14px;border-radius:6px;margin:8px 0 14px}.agent-narrative p{white-space:pre-line;color:#24384f;font-size:15px;line-height:1.75;margin:0}.agent-narrative small{display:block;color:#62758f;margin-top:6px}
 @media(max-width:900px){.agent-workspace{grid-template-columns:1fr;height:clamp(440px,calc(100dvh - 112px),900px)}.agent-history{display:none;position:absolute;z-index:5;top:0;bottom:0;left:0;width:min(280px,85%);box-shadow:6px 0 25px #1c355733}.agent-history.history-open{display:block}.agent-history-toggle{display:inline-flex}.agent-workspace-header{padding:12px 13px}.agent-main{padding:0}.agent-workspace .agent-turns{max-height:none}.agent-composer,.agent-tools{margin-left:10px;margin-right:10px}}
-@media(max-width:520px){.agent-suggestions{grid-template-columns:1fr 1fr}.agent-chart>div{grid-template-columns:minmax(85px,1fr) minmax(40px,1fr) auto}.agent-composer-actions{gap:5px}.agent-composer{padding:5px 7px}.agent-composer-actions>.btn{padding:6px 8px}.agent-composer textarea{font-size:14px}.agent-workspace-header p,.agent-save-state{display:none}.agent-workspace-header h2{font-size:16px}.agent-head-actions{gap:5px}.agent-suggestion{padding:9px}.agent-welcome h2{font-size:21px}}
+.agent-mode{display:flex;align-items:center;padding:3px;background:#f0f4f9;border:1px solid #d9e3f1;border-radius:8px;white-space:nowrap}.agent-mode button{border:0;background:transparent;color:#546b89;padding:6px 10px;border-radius:5px;font:inherit;font-size:13px;cursor:pointer}.agent-mode button[aria-pressed=true]{background:#fff;color:#2757d5;font-weight:600;box-shadow:0 1px 4px #18376120}
+@media(max-width:520px){.agent-suggestions{grid-template-columns:1fr 1fr}.agent-chart>div{grid-template-columns:minmax(85px,1fr) minmax(40px,1fr) auto}.agent-composer-actions{gap:5px}.agent-composer{padding:5px 7px}.agent-composer-actions>.btn{padding:6px 8px}.agent-composer textarea{font-size:14px}.agent-workspace-header{flex-wrap:wrap}.agent-workspace-header p,.agent-save-state{display:none}.agent-workspace-header h2{font-size:16px}.agent-head-actions{gap:5px}.agent-suggestion{padding:9px}.agent-welcome h2{font-size:21px}}
 .knowledge-answer{white-space:pre-line;line-height:1.8}.knowledge-source{padding:10px 0;border-top:1px solid #e4ebf4;font-size:12px}.knowledge-source summary{cursor:pointer;color:#315b9b}.knowledge-source p{margin-top:8px;line-height:1.7}.agent-insight-table{overflow:auto;margin-top:10px}.agent-insight-table table{min-width:450px;width:100%;font-size:12px}.agent-insight-table th,.agent-insight-table td{padding:8px;white-space:nowrap}
 .agent-plan-budget{display:flex;gap:10px;align-items:end;margin:16px 0}.agent-plan-budget label{flex:1;font-size:12px}.agent-plan-budget input{margin-top:6px}.agent-plan-budget button{white-space:nowrap}.agent-plan-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.agent-plan-summary>div{background:#edf3ff;padding:10px;border-radius:8px;min-width:0}.agent-plan-summary small,.agent-plan-summary strong{display:block}.agent-plan-summary strong{margin-top:5px;color:#2a53a0;overflow-wrap:anywhere}.agent-plan-progress{width:100%;accent-color:#3461cf}.agent-plan-row{border-top:1px solid #e4ebf4;padding:12px 0}.agent-plan-row p{margin:5px 0;font-size:12px}
 .knowledge-source{font-size:13px;color:#405874}.knowledge-source summary{font-weight:600;line-height:1.6}
