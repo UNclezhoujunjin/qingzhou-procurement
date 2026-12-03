@@ -25,6 +25,7 @@ async function mount(name,props={}){
  const script=compileScript(descriptor,{id:name}).content
  let code=ts.transpileModule(script,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText
  code=code.replace(/from ['"]vue['"]/g,`from '${import.meta.resolve('vue')}'`)
+  .replace(/from ['"]lucide-vue-next['"]/g,`from '${import.meta.resolve('lucide-vue-next')}'`)
   .replace(/from ['"]\.\.\/api['"]/g,`from '${mockUrl}'`)
   .replace(/from ['"][^'"]+\.vue['"]/g,`from '${url('export default {}')}'`)
  const component=(await import(url(code))).default
@@ -125,4 +126,52 @@ test('agent switches modes and allows extra time for deep verification',async()=
  assert.equal(calls[1].timeout,55000)
  assert.equal(s.turns[1].answer.verification.status,'verified')
  unmount()
+})
+test('agent tool panel separates shortcuts and planning and closes after a selection',async()=>{
+ globalThis.componentApi=async()=>({cap:5000})
+ const calls=[]
+ globalThis.componentPost=async(path,body)=>{calls.push({path,body});return {status:'ready',results:[]}}
+ const {state:s,unmount}=await mount('InventoryAgent',{canDraft:true})
+ s.toggleTools()
+ assert.equal(s.toolsOpen,true)
+ assert.equal(s.toolPanelMode,'shortcuts')
+ assert.equal(s.toolGroups.flatMap(group=>group.items).length,11)
+ s.toolPanelMode='plan'
+ s.closeTools()
+ s.toggleTools()
+ assert.equal(s.toolPanelMode,'shortcuts')
+ s.mode='deep'
+ const item=s.toolGroups.flatMap(group=>group.items).find(item=>item.tool==='requests')
+ s.runShortcut(item)
+ await settle()
+ assert.equal(s.toolsOpen,false)
+ assert.equal(calls[0].body.tool,'requests')
+ assert.equal(calls[0].body.mode,'deep')
+ assert.equal(calls[0].body.question,'查看近30天采购申请')
+ unmount()
+})
+test('analytics applies filters and sends only the displayed scope to AI analysis',async()=>{
+ const paths=[],posts=[]
+ globalThis.componentApi=async path=>{paths.push(path);const q=new URLSearchParams(path.split('?')[1]);return {from:q.get('from')||'2026-10-01',to:q.get('to')||'2026-10-31',department:q.get('department')||'',warehouseId:Number(q.get('warehouseId')||0),departments:['产品研发部'],warehouses:[{id:1,name:'主仓库'}],recommendations:[{id:'review',text:'复核'}]}}
+ globalThis.componentPost=async(path,body)=>{posts.push({path,body});return {status:'system',recommendations:['复核']}}
+ const {state:s,unmount}=await mount('BusinessAnalytics')
+ s.filter.department='产品研发部';s.filter.warehouseId=1;await s.load()
+ assert.match(paths[1],/warehouseId=1/)
+ s.filter.department=''
+ await s.analyze()
+ assert.equal(posts[0].body.department,'产品研发部')
+ assert.equal(posts[0].body.warehouseId,1)
+ assert.equal(s.analysis.status,'system')
+ unmount()
+})
+test('status summary computes scoped distribution and handles empty data',async()=>{
+ const {state:s,unmount}=await mount('StatusSummary',{kind:'requests',counts:[{status:'PENDING',total:3},{status:'RECEIVED',total:1}],selected:'ALL'})
+ assert.equal(s.total,4)
+ assert.equal(s.rows.find(r=>r.status==='PENDING').total,3)
+ assert.equal(s.proportion(3),75)
+ unmount()
+ const empty=await mount('StatusSummary',{kind:'orders',counts:[],selected:'ALL'})
+ assert.equal(empty.state.total,0)
+ assert.equal(empty.state.proportion(0),0)
+ empty.unmount()
 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed,nextTick,onMounted,onUnmounted,ref,watch } from 'vue'
+import { Box, AlertTriangle, ClipboardList, ShoppingCart, Building2, ChartLine, ChartNoAxesCombined, FileChartColumn, BookOpen, CircleHelp, ListTodo, Calculator, SlidersHorizontal, X, ChevronRight } from 'lucide-vue-next'
 import { api,post,put,requestTypeLabel,type Product,type RequestType,type RequestItemInput,type QuoteComparison as QuoteResult } from '../api'
 import QuoteComparison from './QuoteComparison.vue'
 
@@ -45,6 +46,33 @@ const busy=ref(false)
 const latest=ref<HTMLElement|null>(null)
 const chatScroll=ref<HTMLElement|null>(null)
 const toolsOpen=ref(false)
+const toolPanelMode=ref<'shortcuts'|'plan'>('shortcuts')
+const toolTrigger=ref<HTMLButtonElement|null>(null)
+const toolPanel=ref<HTMLElement|null>(null)
+const toolGroups=[
+ {title:'数据查询',items:[
+  {tool:'catalog',name:'商品目录',description:'检索在库商品及分类',question:'查看商品目录',icon:Box},
+  {tool:'shortages',name:'库存预警',description:'发现低于安全库存的商品',question:'查看低库存商品',icon:AlertTriangle},
+  {tool:'requests',name:'采购记录',description:'查询近30天采购申请',question:'查看近30天采购申请',icon:ClipboardList},
+  {tool:'orders',name:'采购订单',description:'查看近期下单与收货',question:'查看近30天采购订单',icon:ShoppingCart},
+  {tool:'tasks',name:'我的待办',description:'查看需要处理的业务',question:'查看我的待办',icon:ListTodo}
+ ]},
+ {title:'智能分析',items:[
+  {tool:'suppliers',name:'供应商对比',description:'比较供应商交期与订单',question:'对比供应商',icon:Building2},
+  {tool:'quotes',name:'商品报价与价格趋势',description:'对比报价与历史价格',question:'比较供应商报价',icon:ChartLine},
+  {tool:'forecast',name:'需求预测',description:'分析未来7天及30天需求',question:'查看未来7天和30天需求预测',icon:ChartNoAxesCombined},
+  {tool:'report',name:'经营周报',description:'汇总最近7天采购情况',question:'生成近7天采购经营周报',icon:FileChartColumn}
+ ]},
+ {title:'知识与帮助',items:[
+  {tool:'knowledge',name:'采购知识库',description:'查找采购制度与审批依据',question:'采购制度如何规定审批？',icon:BookOpen},
+  {tool:'guide',name:'轻舟使用指南',description:'了解系统功能与操作流程',question:'轻舟是做什么的？',icon:CircleHelp}
+ ]}
+] satisfies {title:string;items:{tool:Tool;name:string;description:string;question:string;icon:unknown}[]}[]
+function closeTools(restoreFocus=false){toolsOpen.value=false;if(restoreFocus)void nextTick(()=>toolTrigger.value?.focus())}
+function toggleTools(){if(toolsOpen.value){closeTools(true);return}toolPanelMode.value='shortcuts';toolsOpen.value=true;void nextTick(()=>toolPanel.value?.focus())}
+function runShortcut(item:{tool:Tool;question:string}){
+ void ask(item.tool==='quotes'&&selected.value?'比较当前商品供应商报价':item.question,item.tool)
+}
 const planBudget=ref<number|string>(5000)
 const planOptions=ref({days:7,product:'',category:'',supplier:''})
 const budgetCap=ref(100000000)
@@ -313,32 +341,35 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
    </section>
    <div ref="latest"/>
   </div>
-  <section v-if="toolsOpen" class="agent-tools" aria-label="快捷查询和补货计划">
-  <div class="agent-tools-heading"><strong>快捷查询</strong><button class="text-button" type="button" @click="toolsOpen=false">收起</button></div>
-  <div class="row-actions">
-   <button class="btn row-action" :disabled="busy" @click="ask('查看商品目录','catalog')">检索商品目录</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购申请','requests')">采购记录</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看近30天采购订单','orders')">采购订单</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('对比供应商','suppliers')">供应商对比</button>
-   <button class="btn row-action" :disabled="busy" @click="ask(selected?'比较当前商品供应商报价':'比较供应商报价','quotes')">商品报价与价格趋势</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看低库存商品','shortages')">低库存商品</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看我的待办','tasks')">我的待办</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('轻舟是做什么的？','guide')">轻舟使用指南</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('查看未来7天和30天需求预测','forecast')">需求预测</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('生成近7天采购经营周报','report')">经营周报</button>
-   <button class="btn row-action" :disabled="busy" @click="ask('采购制度如何规定审批？','knowledge')">采购知识库</button>
-  </div>
-  <details class="agent-advanced-plan"><summary>高级补货计划设置</summary>
+  <div v-if="toolsOpen" class="agent-tools-backdrop" aria-hidden="true" @click="closeTools(true)"/>
+  <div class="agent-composer-shell">
+  <section v-if="toolsOpen" id="agent-tool-panel" ref="toolPanel" tabindex="-1" class="agent-tools" aria-label="业务工具面板" @keydown.esc.stop.prevent="closeTools(true)">
+   <header class="agent-tools-heading"><div class="agent-tools-title"><span class="agent-tools-emblem"><SlidersHorizontal :size="19"/></span><div><strong>业务工具</strong><small>直接查询真实业务数据，按需选择工具</small></div></div><button class="agent-tools-close" type="button" aria-label="关闭工具面板" @click="closeTools(true)"><X :size="20"/></button></header>
+   <div class="agent-tool-tabs" role="group" aria-label="工具类别">
+    <button type="button" :aria-pressed="toolPanelMode==='shortcuts'" @click="toolPanelMode='shortcuts'"><ListTodo :size="15"/> 快捷查询</button>
+    <button type="button" :aria-pressed="toolPanelMode==='plan'" @click="toolPanelMode='plan'"><Calculator :size="15"/> 采购规划</button>
+   </div>
+   <div v-if="toolPanelMode==='shortcuts'" class="agent-tool-scroll">
+    <section v-for="group in toolGroups" :key="group.title" class="agent-tool-group">
+     <h3>{{group.title}}</h3><div class="agent-tool-grid">
+      <button v-for="item in group.items" :key="item.tool" type="button" class="agent-tool-card" :disabled="busy" @click="runShortcut(item)">
+       <span class="agent-tool-icon"><component :is="item.icon" :size="19"/></span><span class="agent-tool-copy"><strong>{{item.name}}</strong><small>{{item.description}}</small></span><ChevronRight class="agent-tool-arrow" :size="15"/>
+      </button>
+     </div>
+    </section>
+   </div>
+   <div v-else class="agent-tool-scroll agent-tool-planning">
+    <div class="agent-plan-intro"><strong>预算补货计划</strong><p>结合库存、在途订单及需求预测计算建议采购数量，确认后才可填写采购申请。</p></div>
   <form class="agent-plan-form" @submit.prevent="ask('未来 '+planOptions.days+' 天补货计划，预算 '+planBudget+' 元','plan')">
    <div class="agent-plan-budget"><label>计划预算（元）<input v-model.number="planBudget" type="number" min="0.01" max="100000000" step="0.01" required/></label><label>采购周期<select v-model.number="planOptions.days"><option :value="7">未来 7 天</option><option :value="15">未来 15 天</option><option :value="30">未来 30 天</option></select></label><button class="btn primary" :disabled="busy||!validBudget()">生成补货计划</button></div>
    <p class="small-copy muted">角色升级审批参考额度 {{money(budgetCap)}}，不是申请上限；实际采购金额受部门可用预算约束。</p>
    <div class="agent-plan-filters"><label>商品（可选）<input v-model="planOptions.product" maxlength="80" placeholder="例如 办公纸、SKU"/></label><label>分类（可选）<input v-model="planOptions.category" maxlength="80" placeholder="例如 办公耗材"/></label><label>供应商（可选）<input v-model="planOptions.supplier" maxlength="80" placeholder="供应商名称关键词"/></label></div>
-  </form>
-  </details></section>
+  </form></div>
+  </section>
   <form class="agent-composer" @submit.prevent="ask(text)">
-   <div class="agent-composer-actions"><button type="button" class="btn compact" :aria-expanded="toolsOpen" :disabled="busy" @click="toolsOpen=!toolsOpen" title="快捷工具">{{toolsOpen?'关闭工具':'＋ 工具'}}</button><label class="agent-input-label"><span class="sr-only">给轻舟智能体发消息</span><textarea ref="composerInput" v-model="text" rows="1" maxlength="300" :disabled="busy||historyBusy" placeholder="问一个采购或库存问题…" @keydown="onComposerKey"/></label><button class="btn primary compact" :disabled="busy||historyBusy||!text.trim()" title="Enter 发送，Shift + Enter 换行">{{busy?'查询中…':'发送 ↑'}}</button></div>
+   <div class="agent-composer-actions"><button ref="toolTrigger" type="button" class="btn agent-tool-trigger" :class="{active:toolsOpen}" :aria-expanded="toolsOpen" aria-controls="agent-tool-panel" :disabled="busy" @click="toggleTools" @keydown.esc.stop.prevent="closeTools(true)" title="打开业务工具"><SlidersHorizontal :size="17"/>{{toolsOpen?'收起工具':'业务工具'}}</button><label class="agent-input-label"><span class="sr-only">给轻舟智能体发消息</span><textarea ref="composerInput" v-model="text" rows="1" maxlength="300" :disabled="busy||historyBusy" placeholder="问一个采购或库存问题…" @keydown="onComposerKey"/></label><button class="btn primary compact" :disabled="busy||historyBusy||!text.trim()" title="Enter 发送，Shift + Enter 换行">{{busy?'查询中…':'发送 ↑'}}</button></div>
    <p class="agent-disclaimer">问题及必要业务摘要可能发送至配置的模型服务，请勿输入密码或个人信息。</p>
-  </form>
+  </form></div>
  </div>
  </section>
 </template>
@@ -377,4 +408,28 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
 .agent-plan-summary strong{font-size:17px;font-weight:600}
 .agent-plan-row p{font-size:14px;line-height:1.75}
 @media(max-width:520px){.agent-plan-budget{align-items:stretch}.agent-plan-budget label{min-width:120px}.agent-plan-budget>.btn{width:100%}.agent-plan-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.agent-plan-summary>div:last-child{grid-column:1/-1}}
+/* A popover anchored to the composer, outside the chat's flex sizing. */
+.agent-main{position:relative}
+.agent-composer-shell{position:relative;flex:none;z-index:7;margin:0 18px 8px;min-width:0}
+.agent-composer-shell .agent-composer{margin:0}
+.agent-tools-backdrop{position:absolute;inset:0;z-index:6;background:rgba(27,49,78,.07);cursor:default}
+.agent-tools{position:absolute;left:0;bottom:calc(100% + 10px);width:min(820px,100%);max-height:min(440px,60dvh,calc(100dvh - 200px));display:flex;flex-direction:column;overflow:hidden;margin:0;padding:0;border:1px solid #dbe5f2;border-radius:15px;background:#fff;box-shadow:0 12px 38px #162f4d25;outline:none;animation:tools-enter .15s ease-out}
+@keyframes tools-enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+.agent-tools-heading{flex:none;margin:0;padding:16px 18px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.agent-tools-title{display:flex;align-items:center;gap:10px;min-width:0}.agent-tools-title strong,.agent-tools-title small{display:block}.agent-tools-title strong{font-size:17px;color:#1c3557}.agent-tools-title small{font-size:12px;margin-top:3px;color:#677e99}
+.agent-tools-emblem{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:#edf3ff;color:#3860c9;flex:none}
+.agent-tools-close{display:grid;place-items:center;flex:none;width:34px;height:34px;border:0;border-radius:8px;background:transparent;color:#6a819c;cursor:pointer}.agent-tools-close:hover{background:#edf2f8;color:#234f9d}
+.agent-tool-tabs{display:flex;gap:8px;flex:none;margin:0 18px;padding:0 0 10px;border-bottom:1px solid #e8eef6}
+.agent-tool-tabs button{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:1px solid transparent;border-radius:8px;background:#f6f8fb;color:#546b86;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}.agent-tool-tabs button[aria-pressed=true]{background:#eaf1ff;color:#2c56c9;border-color:#d5e1ff;font-weight:600}
+.agent-tool-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:2px 18px 14px}
+.agent-tool-group{margin-top:13px}.agent-tool-group h3{font-size:13px;line-height:1.5;color:#61748e;margin:0 0 7px;font-weight:600}
+.agent-tool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr));gap:7px}
+.agent-tool-card{display:flex;gap:9px;align-items:center;text-align:left;min-width:0;min-height:60px;padding:9px 10px;border:1px solid #e2e9f4;border-radius:10px;background:#f9fbfe;color:#233d60;cursor:pointer;font:inherit;transition:background .15s,border-color .15s}.agent-tool-card:hover:not(:disabled){background:#edf3ff;border-color:#aabff0}.agent-tool-card:disabled{opacity:.5;cursor:not-allowed}
+.agent-tool-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:#e9f0ff;color:#3f65c8;flex:none}.agent-tool-copy{min-width:0;flex:1}.agent-tool-copy strong,.agent-tool-copy small{display:block;line-height:1.4;overflow-wrap:anywhere}.agent-tool-copy strong{font-size:14px;font-weight:600}.agent-tool-copy small{font-size:12px;color:#647890;margin-top:3px}.agent-tool-arrow{color:#8da0b8;flex:none}
+.agent-tool-planning{padding-top:12px}.agent-plan-intro{border:1px solid #dce8fa;background:#f4f8ff;border-radius:10px;padding:12px;margin-bottom:12px}.agent-plan-intro strong{font-size:15px;color:#234b9a}.agent-plan-intro p{margin:5px 0 0;font-size:13px;line-height:1.6;color:#506a8e}
+.agent-composer-actions>.agent-tool-trigger{display:inline-flex;align-items:center;gap:7px;min-height:36px;font-weight:600;color:#315b9f;background:#eef4ff;border-color:#d9e4f8;padding:7px 12px}.agent-composer-actions>.agent-tool-trigger.active{color:#fff;background:#3867cf;border-color:#3867cf}
+.agent-tool-card:focus-visible,.agent-tool-tabs button:focus-visible,.agent-tools-close:focus-visible,.agent-tool-trigger:focus-visible{outline:2px solid #5279d6;outline-offset:2px}
+@media(max-width:900px){.agent-composer-shell{margin-left:10px;margin-right:10px}}
+@media(max-width:520px){.agent-tools-heading{padding:13px 12px 8px}.agent-tool-tabs{margin:0 12px}.agent-tool-scroll{padding-left:12px;padding-right:12px}.agent-tool-grid{grid-template-columns:1fr}.agent-tools-title small{font-size:11px}.agent-composer-actions>.agent-tool-trigger{padding:7px 8px;gap:4px;font-size:12px}}
+@media(prefers-reduced-motion:reduce){.agent-tools{animation:none}}
 </style>

@@ -19,6 +19,22 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(properties={"spring.datasource.url=${TEST_DB_URL:jdbc:h2:mem:integration;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}","app.demo=true"})
 @ActiveProfiles("test") @AutoConfigureMockMvc @Transactional
 class UsabilityPolishTest {
+    @Test void analyticsIsScopedAndSeparatesPurchaseAndWarehouseFilters() throws Exception {
+        mvc.perform(get("/api/analytics").with(user("admin")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.purchase.metrics.amount").isNumber())
+            .andExpect(jsonPath("$.inventory.value").isNumber()).andExpect(jsonPath("$.suppliers.ranking").isArray())
+            .andExpect(jsonPath("$.budgets").isArray()).andExpect(jsonPath("$.recommendations").isNotEmpty());
+        mvc.perform(get("/api/analytics").with(user("manager")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.purchase").exists()).andExpect(jsonPath("$.inventory").doesNotExist())
+            .andExpect(jsonPath("$.suppliers").doesNotExist()).andExpect(jsonPath("$.departments.length()").value(1));
+        mvc.perform(get("/api/analytics").param("department","不属于该主管的部门").with(user("manager"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/analytics").param("warehouseId","1").with(user("warehouse")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.inventory.value").isNumber()).andExpect(jsonPath("$.warehouseId").value(1))
+            .andExpect(jsonPath("$.purchase").doesNotExist()).andExpect(jsonPath("$.budgets").doesNotExist());
+        mvc.perform(get("/api/analytics").with(user("employee"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/analytics").param("warehouseId","9999999").with(user("admin"))).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/analytics").param("from","2020-01-01").param("to","2022-01-01").with(user("admin"))).andExpect(status().isBadRequest());
+    }
     @Autowired JdbcTemplate db;
     @Autowired Notifications notifications;
     @Autowired ProcurementService procurement;
@@ -29,6 +45,21 @@ class UsabilityPolishTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     final Account admin=new Account(1,"admin","管理员","管理中心","ADMIN");
+    @Test void analyticsModelCanOnlyChooseGroundedRecommendations(){
+        var model=org.mockito.Mockito.mock(InventoryAssistant.class);
+        var auth=org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated("admin","",List.of());
+        var analytics=new BusinessAnalyticsController(accounts,writes,model,json);
+        var filter=new BusinessAnalyticsController.Filter(null,null,"",null);
+        var snapshot=json.valueToTree(analytics.dashboard(auth,null,null,"",null));
+        String id=snapshot.path("recommendations").get(0).path("id").asText();
+        org.mockito.Mockito.when(model.completeAnalysis(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap()))
+            .thenReturn(new InventoryAssistant.Reply("{\"priorities\":[\""+id+"\"]}","","ready"),
+                new InventoryAssistant.Reply("{\"priorities\":[\"invented\"]}","","ready"));
+        var verified=json.valueToTree(analytics.analyze(auth,filter));
+        assertEquals("model",verified.path("status").asText());
+        assertEquals(snapshot.path("recommendations").get(0).path("text").asText(),verified.path("recommendations").get(0).asText());
+        assertEquals("system",analytics.analyze(auth,filter).get("status"));
+    }
     @Test void agentUnderstandsColloquialProductsAndGracefullyHandlesGreetingAndModelFailure() throws Exception {
         var model=org.mockito.Mockito.mock(InventoryAssistant.class);
         org.mockito.Mockito.when(model.complete(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap())).thenReturn(new InventoryAssistant.Reply("","","timeout"));
