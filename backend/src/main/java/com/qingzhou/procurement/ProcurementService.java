@@ -290,7 +290,7 @@ class ProcurementService {
         return result;
     }
     List<Map<String,Object>> orders(Account a) {
-        a.require("ADMIN","BUYER","WAREHOUSE");var result=db.queryForList(ORDER_SELECT+" ORDER BY o.created_at DESC,o.id");lines.batch(result,true);return result;
+        a.require("ADMIN","BUYER","WAREHOUSE","FINANCE");var result=db.queryForList(ORDER_SELECT+" ORDER BY o.created_at DESC,o.id");lines.batch(result,true);return result;
     }
     List<Map<String,Object>> movements(Account a) {
         a.require("ADMIN","WAREHOUSE","BUYER");

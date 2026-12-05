@@ -26,6 +26,9 @@ final class AgentNarrative {
                 case "plan" -> f.put("sampleRows",sample(result.get("rows"),List.of("name","sku","unit","need","quantity","cost","unfilled")));
                 case "forecast" -> f.put("sampleRows",sample(result.get("rows"),List.of("商品","SKU","单位","当前库存","近30天领用","近30天归还","未来7天","未来30天")));
                 case "report" -> f.put("sampleRows",sample(result.get("rows"),List.of("状态","申请数")));
+                case "finance" -> {
+                    if(result.get("metrics") instanceof Map<?,?> m){var safe=new LinkedHashMap<String,Object>();for(String key:List.of("total","net_amount","invoiced","paid","outstanding","overpaid","unreconciled","awaiting_invoice","awaiting_payment","exceptions","settled","overdue","unscheduled"))if(m.get(key)!=null)safe.put(key,m.get(key));f.put("metrics",safe);}
+                }
                 case "shortages","catalog" -> f.put("sampleProducts",sample(result.get("products"),List.of("name","sku","stock","min_stock","unit","price")));
                 case "inspect" -> f.put("candidateProducts",sample(result.get("candidates"),List.of("name","sku","stock","min_stock","unit")));
                 default -> {}
@@ -88,6 +91,8 @@ final class AgentNarrative {
             case "cost" -> "预计金额（元）";case "need" -> "需求缺口";case "unfilled" -> "未覆盖数量";case "price","unit_price" -> "单价（元）";
             case "lead_days","lead_time_days" -> "登记交期（天）";case "historicalAverage" -> "历史均价（元）";case "historyCount" -> "历史记录数";
             case "rowsCount","productsCount","candidatesCount","quotesCount" -> "返回样本数";
+            case "net_amount" -> "净应付（元）";case "invoiced" -> "净开票（元）";case "paid" -> "净已付（元）";case "outstanding" -> "待付（元）";case "overpaid" -> "多付款（元）";
+            case "unreconciled" -> "待对账笔数";case "awaiting_invoice" -> "待开票笔数";case "awaiting_payment" -> "待付款笔数";case "exceptions" -> "财务异常笔数";case "settled" -> "已结清笔数";case "overdue" -> "逾期笔数";case "unscheduled" -> "未设置账期笔数";
             case "当前库存","近30天领用","近30天归还","未来7天","未来30天","申请数" -> key;
             default -> null;
         };

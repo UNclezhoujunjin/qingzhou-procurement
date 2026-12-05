@@ -2,7 +2,7 @@
 import {onMounted,ref} from 'vue'
 import {api,put,post,csrf,ApiError,type Profile} from '../api'
 const emit=defineEmits<{signedOut:[message:string];updated:[]}>()
-const roleNames:Record<string,string>={ADMIN:'系统管理员',EMPLOYEE:'普通员工',MANAGER:'部门主管',BUYER:'采购专员',WAREHOUSE:'仓库管理员'}
+const roleNames:Record<string,string>={ADMIN:'系统管理员',EMPLOYEE:'普通员工',MANAGER:'部门主管',BUYER:'采购专员',WAREHOUSE:'仓库管理员',FINANCE:'财务人员'}
 const message=ref('')
 const profile=ref<Profile|null>(null),name=ref(''),email=ref(''),phone=ref(''),currentPassword=ref(''),newPassword=ref(''),confirm=ref(''),busy=ref(false),error=ref('')
 const conflict=ref(false),loading=ref(false)

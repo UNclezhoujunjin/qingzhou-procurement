@@ -46,6 +46,12 @@ final class AgentVerification {
                         boolean ok=true;for(var raw:rows){var row=(Map<?,?>)raw;ok&=dec(row,"unit_price").multiply(dec(r,"quantity")).compareTo(dec(row,"total"))==0;}
                         checks.add(check(ref,tool,ok?"partial":"mismatch",ok?"报价金额公式已核对；报价与实际供货仍需人工确认":"报价金额与单价数量不一致"));
                     }
+                    case "finance" -> {
+                        if(r.get("metrics") instanceof Map<?,?> m){
+                            boolean ok=dec(m,"net_amount").compareTo(dec(m,"paid").add(dec(m,"outstanding")).subtract(dec(m,"overpaid")))==0;
+                            checks.add(check(ref,tool,ok?"verified":"mismatch",ok?"净应付=净已付+待付-多付，汇总恒等式已核对":"财务汇总恒等式不一致"));
+                        }else checks.add(check(ref,tool,"partial","当前角色无财务查询权限或无可核验数据"));
+                    }
                     default -> checks.add(check(ref,tool,"partial","该工具返回授权查询结果，未进行独立数值复核"));
                 }
             }catch(RuntimeException e){checks.add(check(ref,tool,"partial","当前无法完成独立复核，请核对原始结果"));}

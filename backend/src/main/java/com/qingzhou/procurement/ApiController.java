@@ -37,7 +37,7 @@ class ApiController {
     record ProductUpdateInput(@NotNull @Valid ProductInput data,@NotNull @Min(0) Integer version) {}
     record SupplierUpdateInput(@NotNull @Valid SupplierInput data,@NotNull @Min(0) Integer version) {}
     record UserUpdateInput(@NotBlank @Size(max=64) String name,@NotBlank @Size(max=64) String department,
-        @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE") String role,@NotNull Boolean enabled,@NotNull @Min(0) Integer version) {}
+        @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE|FINANCE") String role,@NotNull Boolean enabled,@NotNull @Min(0) Integer version) {}
     record IssueInput(@Positive long productId,@Min(1) @Max(100000) int quantity,@NotBlank @Size(max=100) String reason,@Positive Long warehouseId) {
         IssueInput(long productId,int quantity,String reason){this(productId,quantity,reason,null);}
     }
@@ -51,7 +51,7 @@ class ApiController {
     }
     record UserInput(@NotBlank @Pattern(regexp="[a-zA-Z0-9_-]{3,64}") String username,
         @NotBlank @Size(max=64) String name,@NotBlank @Size(max=64) String department,
-        @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE") String role,
+        @NotNull @Pattern(regexp="ADMIN|EMPLOYEE|MANAGER|BUYER|WAREHOUSE|FINANCE") String role,
         @NotBlank @Size(min=8,max=64) String password) {}
 
     @GetMapping("/auth/csrf") Map<String,String> csrf(CsrfToken token) { return Map.of("token",token.getToken(),"headerName",token.getHeaderName()); }

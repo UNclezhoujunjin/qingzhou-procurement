@@ -4,7 +4,7 @@ import { Box, AlertTriangle, ClipboardList, ShoppingCart, Building2, ChartLine, 
 import { api,post,put,requestTypeLabel,type Product,type RequestType,type RequestItemInput,type QuoteComparison as QuoteResult } from '../api'
 import QuoteComparison from './QuoteComparison.vue'
 
-type Tool='inspect'|'catalog'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'|'requests'|'orders'|'suppliers'|'quotes'
+type Tool='inspect'|'catalog'|'shortages'|'tasks'|'guide'|'plan'|'forecast'|'report'|'knowledge'|'requests'|'orders'|'suppliers'|'quotes'|'finance'
 type TaskKind='approval'|'purchase'|'receipt'
 type Candidate={id:number;name:string;sku:string}
 type CatalogItem=Candidate&{category:string;stock:number;min_stock:number;unit:string;price:number;enabled:boolean}
@@ -25,6 +25,7 @@ type Result=
  | {tool:'guide';title:string;steps:string[]}
  | ({tool:'forecast'}&Insight)
  | ({tool:'report'}&Insight)
+ | {tool:'finance';title:string;summary?:string;message?:string;scope?:string;source?:string;metrics?:Record<string,number>;rows?:{supplier_id:number;supplier_name:string;outstanding:number;overdue:number;exceptions:number}[];exceptionOrders?:{id:string;number:string;supplier_name:string;net_amount:number;invoiced:number;paid:number;remaining:number}[];recommendations?:string[]}
  | {tool:'knowledge';status:string;answer:string;sources:{id:string;title:string;source:string;text:string}[]}
  | {tool:'requests'|'orders';title:string;message?:string;total?:number;amount?:number;rows?:RecordRow[];productTotals?:{sku:string;product_name:string;quantity:number;unit:string;amount:number}[];source?:string;scope?:string;filter?:BusinessFilter}
  | {tool:'suppliers';title:string;message?:string;rows?:SupplierRow[];source?:string;scope?:string;summary?:string;filter?:BusinessFilter}
@@ -32,8 +33,8 @@ type Result=
  | Plan
 type Mode='fast'|'deep'
 type Answer={status:string;results:Result[];modelStatus?:string;trace?:Trace[];elapsedMs?:number;modelElapsedMs?:number;mode?:Mode;verification?:{status:string;checks:{ref:string;tool:Tool;status:string;message:string}[]};analysis?:{text:string;status:string;references:string[];verifiedClaims?:{ref:string;field:string;label:string;value:string}[]}}
-const props=defineProps<{canDraft:boolean;scope?:string;publicDemo?:boolean}>()
-const emit=defineEmits<{draft:[product:Product,reason:string];purchase:[productId:number];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean]}>()
+const props=defineProps<{canDraft:boolean;scope?:string;publicDemo?:boolean;canProcurementTask?:boolean;canFinance?:boolean}>()
+const emit=defineEmits<{draft:[product:Product,reason:string];purchase:[productId:number];plan:[lines:RequestItemInput[],budget:number,days:number];task:[kind:TaskKind,id:string];busy:[value:boolean];procurementTask:[seed?:{budget:number;days:number;product:string}]}>()
 const text=ref('')
 const composerInput=ref<HTMLTextAreaElement|null>(null)
 watch(text,async()=>{await nextTick();const el=composerInput.value;if(!el?.style)return;el.style.height='auto';el.style.height=Math.min(108,Math.max(34,el.scrollHeight))+'px'})
@@ -61,7 +62,8 @@ const toolGroups=[
   {tool:'suppliers',name:'供应商对比',description:'比较供应商交期与订单',question:'对比供应商',icon:Building2},
   {tool:'quotes',name:'商品报价与价格趋势',description:'对比报价与历史价格',question:'比较供应商报价',icon:ChartLine},
   {tool:'forecast',name:'需求预测',description:'分析未来7天及30天需求',question:'查看未来7天和30天需求预测',icon:ChartNoAxesCombined},
-  {tool:'report',name:'经营周报',description:'汇总最近7天采购情况',question:'生成近7天采购经营周报',icon:FileChartColumn}
+  {tool:'report',name:'经营周报',description:'汇总最近7天采购情况',question:'生成近7天采购经营周报',icon:FileChartColumn},
+  ...(props.canFinance?[{tool:'finance' as const,name:'财务结算分析',description:'应付、开票、付款、逾期和异常',question:'帮我生成本月采购财务结算报告',icon:Calculator}]:[])
  ]},
  {title:'知识与帮助',items:[
   {tool:'knowledge',name:'采购知识库',description:'查找采购制度与审批依据',question:'采购制度如何规定审批？',icon:BookOpen},
@@ -133,7 +135,7 @@ onMounted(async()=>{try{const p=await api<{cap?:number;admin_cap?:number}>('/bud
 })
 const validBudget=()=>typeof planBudget.value==='number'&&Number.isFinite(planBudget.value)&&planBudget.value>0&&planBudget.value<=100000000&&Math.abs(planBudget.value*100-Math.round(planBudget.value*100))<0.00001
 const money=(n:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(n)
-const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比',quotes:'报价与历史价格'}
+const toolNames:Record<Tool,string>={inspect:'商品库存查询',catalog:'商品目录检索',shortages:'库存预警',tasks:'个人待办查询',guide:'业务指南',plan:'补货规划',forecast:'需求预测',report:'经营报告',knowledge:'知识库检索',requests:'采购申请检索',orders:'采购订单检索',suppliers:'供应商对比',quotes:'报价与历史价格',finance:'采购财务结算分析'}
 const states:Record<string,string>={PENDING:'待审批',APPROVED:'待下单',REJECTED:'已驳回',ORDERED:'已下单',RECEIVED:'已收货',OPEN:'待收货',PARTIAL:'部分收货',RETURNED:'已退货',WITHDRAWN:'已撤回',CLOSED:'已关闭',CANCELLED:'已取消',TERMINATED:'已终止'}
 const filterDescription=(f:BusinessFilter)=>[f.query?'关键词：'+f.query:'不限关键词',f.days?'最近 '+f.days+' 天':'不限时间',f.status?states[f.status]||f.status:'全部状态'].join(' · ')
 function clearConversation(){turns.value=[];selected.value=null;previousQuestion.value='';context.value=undefined;conversationId.value=crypto.randomUUID();saved.value=false;restored.value=false;text.value='';historyOpen.value=false;toolsOpen.value=false;historyError.value=''}
@@ -210,7 +212,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
   <small class="muted">最多保存 12 个会话，每个 20 轮。</small>
  </aside>
  <div class="agent-body agent-main">
-  <header class="agent-workspace-header"><div><h2>轻舟智能体</h2><p>查询采购与库存 · 从分析到行动</p></div><div class="agent-head-actions"><div class="agent-mode" role="group" aria-label="分析模式"><button :aria-pressed="mode==='fast'" :disabled="busy" @click="mode='fast'" title="用于简单查询">快速</button><button :aria-pressed="mode==='deep'" :disabled="busy" @click="mode='deep'" title="多工具协同查询和数据核验">深度分析</button></div><span v-if="turns.length" class="agent-save-state">{{busy?'正在查询':pendingSaves?'保存中':saved?'已保存':'待保存'}}</span><button class="btn agent-history-toggle" @click="historyOpen=!historyOpen">历史</button><button class="btn compact" :disabled="busy||historyBusy||pendingSaves>0" @click="clearConversation">＋ 新对话</button></div></header>
+  <header class="agent-workspace-header"><div><h2>轻舟智能体</h2><p>查询采购与库存 · 从分析到行动</p></div><div class="agent-head-actions"><button v-if="canProcurementTask" class="btn compact" :disabled="busy" @click="emit('procurementTask')">采购任务助手</button><div class="agent-mode" role="group" aria-label="分析模式"><button :aria-pressed="mode==='fast'" :disabled="busy" @click="mode='fast'" title="用于简单查询">快速</button><button :aria-pressed="mode==='deep'" :disabled="busy" @click="mode='deep'" title="多工具协同查询和数据核验">深度分析</button></div><span v-if="turns.length" class="agent-save-state">{{busy?'正在查询':pendingSaves?'保存中':saved?'已保存':'待保存'}}</span><button class="btn agent-history-toggle" @click="historyOpen=!historyOpen">历史</button><button class="btn compact" :disabled="busy||historyBusy||pendingSaves>0" @click="clearConversation">＋ 新对话</button></div></header>
   <p v-if="historyError" class="form-error" role="alert">{{historyError}} <button v-if="turns.length&&!saved" class="btn compact" :disabled="busy||pendingSaves>0" @click="saveHistory">重试保存</button></p>
   <p v-if="restored" class="form-hint">正在查看历史查询快照，数据可能已变化。可继续提问获取最新数据。</p>
   <div v-if="turns.length&&(context||selected)" class="agent-context"><span>{{context?toolNames[context.tool]+' · '+filterDescription(context):selected?.name+' · '+selected?.sku}}</span><span>{{turns.length}} / 20 轮</span></div>
@@ -308,6 +310,15 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
        <p class="knowledge-answer">{{result.answer}}</p>
        <details v-for="source in result.sources" :key="source.id" class="knowledge-source"><summary>[{{source.id}}] {{source.source}} · {{source.title}}</summary><p>{{source.text}}</p></details>
       </template>
+      <template v-else-if="result.tool==='finance'">
+       <h3>{{result.title}}</h3><p v-if="result.message" class="form-hint">{{result.message}}</p>
+       <template v-if="result.metrics"><p class="form-hint">{{result.scope}}</p><p>{{result.summary}}</p>
+        <div class="agent-finance-metrics"><div v-for="m in [{label:'净应付',value:money(result.metrics.net_amount)},{label:'净已付',value:money(result.metrics.paid)},{label:'待付金额',value:money(result.metrics.outstanding)},{label:'已知逾期',value:result.metrics.overdue+' 笔'},{label:'待开票',value:result.metrics.awaiting_invoice+' 笔'},{label:'财务异常',value:result.metrics.exceptions+' 笔'}]" :key="m.label"><small>{{m.label}}</small><strong>{{m.value}}</strong></div></div>
+        <div v-if="result.rows?.length" class="agent-insight-table"><h4>供应商应付与逾期（最多20项）</h4><table><thead><tr><th>供应商</th><th>待付金额</th><th>逾期</th><th>异常</th></tr></thead><tbody><tr v-for="s in result.rows" :key="s.supplier_id"><td>{{s.supplier_name}}</td><td>{{money(s.outstanding)}}</td><td>{{s.overdue}} 笔</td><td>{{s.exceptions}} 笔</td></tr></tbody></table></div>
+        <div v-if="result.exceptionOrders?.length" class="agent-insight-table"><h4>财务差异订单（最多20项）</h4><table><thead><tr><th>单号 / 供应商</th><th>净应付</th><th>净开票</th><th>净已付</th></tr></thead><tbody><tr v-for="o in result.exceptionOrders" :key="o.id"><td>{{o.number}}<small>{{o.supplier_name}}</small></td><td>{{money(o.net_amount)}}</td><td>{{money(o.invoiced)}}</td><td>{{money(o.paid)}}</td></tr></tbody></table></div>
+        <div v-if="result.recommendations?.length" class="form-hint"><strong>建议后续处理</strong><ul><li v-for="r in result.recommendations" :key="r">{{r}}</li></ul></div><p class="small-copy muted">数据来源：{{result.source}} · 只读分析，不会登记付款或修改财务凭证。</p>
+       </template>
+      </template>
       <template v-else-if="result.tool==='forecast'||result.tool==='report'">
        <h3>{{result.title}}</h3><p v-if="result.summary">{{result.summary}}</p><p v-if="result.message" class="form-hint">{{result.message}}</p>
        <div v-if="result.rows?.length&&result.columns" class="agent-insight-table"><table><thead><tr><th v-for="column in result.columns" :key="column">{{column}}</th></tr></thead><tbody><tr v-for="(row,i) in result.rows" :key="i"><td v-for="column in result.columns" :key="column">{{row[column]}}</td></tr></tbody></table></div>
@@ -324,6 +335,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
         <div v-if="result.rows.length" class="agent-insight-table"><table><thead><tr><th>商品</th><th>需求缺口</th><th>建议采购</th><th>预计金额</th><th>未覆盖</th></tr></thead><tbody><tr v-for="row in result.rows" :key="row.productId"><td>{{row.name}}<br/><small>{{row.sku}}</small></td><td>{{row.need}} {{row.unit}}</td><td><strong>{{row.quantity}} {{row.unit}}</strong></td><td>{{money(row.cost)}}</td><td>{{row.unfilled}} {{row.unit}}</td></tr></tbody></table></div>
         <details v-if="result.rows.length" class="agent-result-details"><summary>查看各商品计算依据</summary><div v-for="row in result.rows" :key="row.productId" class="agent-plan-row"><b>{{row.name}} · {{row.sku}}</b><p>库存 {{row.stock}} / 安全线 {{row.minimum}} · 在途 {{row.inbound}} · 待审批 {{row.pending}} · 待下单 {{row.approved}}</p><p>交期 {{row.leadDays>=0?row.leadDays+' 天':'未登记或不可见'}} · {{row.historyEvents?'预计规划期领用 '+row.leadDemand+' '+row.unit:'无可用近期领用记录'}} · 单价 {{money(row.price)}}</p></div></details>
         <button v-if="props.canDraft&&result.rows.some(r=>r.quantity>0)" class="btn primary" :disabled="busy||turn.answer.verification?.status==='mismatch'" @click="fillPlan(result)">确认计划，填写采购申请</button>
+        <button v-if="props.canProcurementTask&&result.budget!=null&&!result.filters?.category&&!result.filters?.supplier" class="btn" :disabled="busy||turn.answer.verification?.status==='mismatch'" @click="emit('procurementTask',{budget:result.budget,days:result.days||7,product:result.filters?.product||''})">继续采购任务 · 比较报价</button>
         <p class="small-copy muted">确认后进入申请表，选择审批负责人并核对数量与实时价格，再提交审批。</p>
        </template>
       </template>
@@ -432,4 +444,7 @@ function maximum(values:number[]){return Math.max(1,...values.filter(Number.isFi
 @media(max-width:900px){.agent-composer-shell{margin-left:10px;margin-right:10px}}
 @media(max-width:520px){.agent-tools-heading{padding:13px 12px 8px}.agent-tool-tabs{margin:0 12px}.agent-tool-scroll{padding-left:12px;padding-right:12px}.agent-tool-grid{grid-template-columns:1fr}.agent-tools-title small{font-size:11px}.agent-composer-actions>.agent-tool-trigger{padding:7px 8px;gap:4px;font-size:12px}}
 @media(prefers-reduced-motion:reduce){.agent-tools{animation:none}}
+</style>
+<style scoped>
+.agent-finance-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin:12px 0}.agent-finance-metrics>div{background:#eff4ff;border:1px solid #e0e9fa;padding:12px;border-radius:9px;display:grid;gap:6px}.agent-finance-metrics small{font-size:12px;color:#60758f}.agent-finance-metrics strong{font-size:18px;color:#3159ad;overflow-wrap:anywhere}.agent-insight-table h4{margin:9px 0;color:#315476}
 </style>

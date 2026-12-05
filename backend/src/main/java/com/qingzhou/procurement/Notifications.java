@@ -13,11 +13,11 @@ class Notifications {
         var target=target(path,body);db.update("INSERT INTO app_notification(id,user_id,title,body,path,target_type,target_id) VALUES (?,?,?,?,?,?,?)",UUID.randomUUID().toString(),id,title,clip(body,500),path,target.get("target_type"),target.get("target_id"));
     }
     private Map<String,Object> target(String path,String body){
-        if(!List.of("requests","orders").contains(path))return Map.of();
+        if(!List.of("requests","orders","finance").contains(path))return Map.of();
         var matcher=java.util.regex.Pattern.compile("(PR|PO)-[A-Z0-9]+(?:-[A-Z0-9]+)*").matcher(Objects.toString(body,""));
         if(!matcher.find())return Map.of();String number=matcher.group();
-        String type=number.startsWith("PR-")?"requests":path.equals("requests")?"requests":"orders";
-        String sql=number.startsWith("PR-")?"SELECT id FROM purchase_request WHERE number=?":type.equals("orders")?"SELECT id FROM purchase_order WHERE number=?":"SELECT request_id AS id FROM purchase_order WHERE number=?";
+        String type=number.startsWith("PR-")?"requests":path.equals("requests")?"requests":path.equals("finance")?"finance":"orders";
+        String sql=number.startsWith("PR-")?"SELECT id FROM purchase_request WHERE number=?":!type.equals("requests")?"SELECT id FROM purchase_order WHERE number=?":"SELECT request_id AS id FROM purchase_order WHERE number=?";
         var rows=db.queryForList(sql,number);return rows.isEmpty()?Map.of():Map.of("target_type",type,"target_id",rows.get(0).get("id"));
     }
     void roles(String title,String body,String path,String... roles) {

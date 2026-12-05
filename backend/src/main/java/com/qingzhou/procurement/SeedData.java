@@ -69,6 +69,7 @@ class SeedData implements CommandLineRunner {
             db.update("INSERT INTO department_budget(department,period_start,period_kind,amount) VALUES (?,?,?,?)","产品研发部",day.withDayOfMonth(1),"MONTH",100000);
             db.update("INSERT INTO approval_rule(min_amount,approver_ids) VALUES (5000,'7')");
         }
+        user("finance",password,"林知账","财务部","FINANCE");
         db.update("INSERT INTO audit_log(actor_id,action,target,detail) VALUES (1,'初始化演示数据','系统','已建立商品、采购申请和期初库存')");
     }
     private void user(String username,String password,String name,String department,String role) {
