@@ -38,6 +38,7 @@ class InventoryAgentController {
         plan：制定多商品预算补货计划。query 留空；预算由后端从用户问题读取。
         forecast：查看历史领用数据推算的未来7天及30天需求。query 留空。
         report：近7天采购经营报告。query 留空。
+        finance：采购财务分析（应付、开票、付款、逾期、财务差异或月度报告），query 留空。只读，不登记任何凭证。
         knowledge：查找制度、审批规范、操作手册。query 留空。
         tasks：查看当前用户待办。query 可为 approval、purchase、receipt，或留空查看全部。
         guide：回答轻舟是做什么的、功能入口或业务规则。query 只能填 overview、approval、restock、orders、drafts、inventory、roles。
@@ -81,7 +82,7 @@ class InventoryAgentController {
     }
 
     record Input(@NotBlank @Size(max=300) String question,@Positive Long productId,
-        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|catalog|shortages|tasks|guide|plan|forecast|report|knowledge|requests|orders|suppliers|quotes") String tool,
+        @Size(max=300) String previousQuestion,@Pattern(regexp="inspect|catalog|shortages|tasks|guide|plan|forecast|report|knowledge|requests|orders|suppliers|quotes|finance") String tool,
         AgentBusinessSearch.Filter context,@Valid PlanOptions planOptions,@Pattern(regexp="fast|deep") String mode){
         Input(String question,Long productId,String previousQuestion,String tool,AgentBusinessSearch.Filter context,PlanOptions planOptions){this(question,productId,previousQuestion,tool,context,planOptions,null);}
         Input(String question,Long productId,String previousQuestion,String tool,AgentBusinessSearch.Filter context){this(question,productId,previousQuestion,tool,context,null);}
@@ -110,6 +111,8 @@ class InventoryAgentController {
         }else if(input.tool()!=null){
             actions=List.of(new Action(input.tool(),"catalog".equals(input.tool())?catalogTerm(input.question()):""));
             status="direct";
+        }else if(input.question().matches("(?s).*(财务|发票|红冲|应付|付款|支付|结算|对账|退款|冲销|逾期|采购款|欠款|未付|已付|账期|结清).*$")){
+            actions=List.of(new Action("finance",""));status="direct";
         }else if(input.context()!=null&&Set.of("requests","orders","suppliers").contains(Objects.toString(input.context().tool(),""))&&AgentBusinessSearch.isFollowup(input.question())&&AgentBusinessSearch.sameTopic(input.context().tool(),input.question())){
             actions=List.of(new Action(input.context().tool(),""));
             status="direct";
@@ -182,6 +185,7 @@ class InventoryAgentController {
                 case "plan" -> results.add(plan(actor,input.question(),input.planOptions()));
                 case "forecast" -> results.add(insights.forecast(actor));
                 case "report" -> results.add(insights.report(actor));
+                case "finance" -> results.add(new FinanceQuery(writes.db).report(actor,input.question()));
                 case "knowledge" -> results.add(knowledge.answer(input.question(),false));
                 case "shortages" -> results.add(Map.of("tool","shortages","products",writes.db.queryForList("""
                     SELECT id,name,sku,stock,min_stock,unit FROM product
@@ -214,7 +218,7 @@ class InventoryAgentController {
 
     private List<Action> expandDeep(List<Action> original,Input input,Account actor){
         var actions=new LinkedHashSet<Action>(original);
-        if(actions.isEmpty()||actions.stream().allMatch(a->Set.of("guide","tasks","knowledge").contains(a.tool())))return original;
+        if(actions.isEmpty()||actions.stream().anyMatch(a->"finance".equals(a.tool()))||actions.stream().allMatch(a->Set.of("guide","tasks","knowledge").contains(a.tool())))return original;
         String q=input.question(),term=semanticTerm(q);
         if(term.isBlank()&&input.productId()!=null&&q.matches(".*(它|刚才|这个商品|该商品).*"))
             term=inventory.snapshot(actor,input.productId()).product().get("sku").toString();
@@ -320,7 +324,7 @@ class InventoryAgentController {
             var queryNode=node.path("query");
             if(!queryNode.isMissingNode()&&!queryNode.isTextual())continue;
             String query=queryNode.asText().strip();
-            if(Set.of("inspect","catalog","shortages","tasks","guide","plan","forecast","report","knowledge","requests","orders","suppliers","quotes").contains(tool)&&query.length()<=80)
+            if(Set.of("inspect","catalog","shortages","tasks","guide","plan","forecast","report","knowledge","requests","orders","suppliers","quotes","finance").contains(tool)&&query.length()<=80)
                 actions.add(new Action(tool,query));
             if(actions.size()==3)break;
         }
@@ -330,7 +334,7 @@ class InventoryAgentController {
 
     private static final java.util.regex.Pattern BUDGET=java.util.regex.Pattern.compile("(?:预算(?:控制|限制)?(?:在|为|不超过|上限(?:为)?)?\\s*[：:]?\\s*[¥￥]?\\s*|[¥￥]\\s*)([0-9]+(?:[,，][0-9]{3})*(?:\\.[0-9]{1,2})?)(?:\\s*元|(?=\\s*(?:以内|以下|$|[。！？；])))");
 
-    private Map<String,Object> plan(Account actor,String question,PlanOptions options){
+    Map<String,Object> plan(Account actor,String question,PlanOptions options){
         var match=BUDGET.matcher(question);
         if(!match.find())return Map.of("tool","plan","message","请明确预算，例如：本周补货计划，预算 5000 元。");
         BigDecimal budget=new BigDecimal(match.group(1).replace(",","").replace("，",""));
@@ -384,7 +388,7 @@ class InventoryAgentController {
             var cost=price.multiply(BigDecimal.valueOf(quantity));
             remaining=remaining.subtract(cost);
             rows.add(Map.ofEntries(Map.entry("productId",p.get("id")),Map.entry("name",p.get("name")),Map.entry("sku",p.get("sku")),
-                Map.entry("unit",p.get("unit")),Map.entry("stock",f.get("stock")),Map.entry("minimum",f.get("minimum")),Map.entry("inbound",f.get("inbound")),
+                Map.entry("unit",p.get("unit")),Map.entry("supplierId",p.get("supplier_id")),Map.entry("supplierName",p.get("supplier_name")),Map.entry("stock",f.get("stock")),Map.entry("minimum",f.get("minimum")),Map.entry("inbound",f.get("inbound")),
                 Map.entry("pending",f.get("pending")),Map.entry("approved",f.get("approved")),Map.entry("need",need),Map.entry("price",price),
                 Map.entry("quantity",quantity),Map.entry("cost",cost),Map.entry("unfilled",need-quantity),
                 Map.entry("leadDays",p.get("lead_time_days") instanceof Number leadDays?leadDays.intValue():-1),

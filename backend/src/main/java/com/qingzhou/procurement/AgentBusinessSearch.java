@@ -49,7 +49,7 @@ final class AgentBusinessSearch {
     Map<String,Object> records(Account actor,Filter filter,List<Long> productIds,boolean verify){
         boolean orders=filter.tool().equals("orders");
         String tool=filter.tool(),title=orders?"采购订单检索":"采购申请检索";
-        if(orders&&!actor.is("ADMIN","BUYER","WAREHOUSE"))
+        if(orders&&!actor.is("ADMIN","BUYER","WAREHOUSE","FINANCE"))
             return Map.of("tool",tool,"title",title,"message","采购订单仅向管理员、采购和仓储角色开放。");
         String alias=orders?"o":"r";
         String line=orders?"order_line":"request_line",foreign=orders?"order_id":"request_id";

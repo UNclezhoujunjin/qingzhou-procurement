@@ -74,7 +74,7 @@ class FulfillmentService {
         return writes.one("SELECT * FROM fulfillment_event WHERE id=?",event);
     }
     List<Map<String,Object>> history(Account a,String id) {
-        a.require("ADMIN","BUYER","WAREHOUSE");writes.one("SELECT id FROM purchase_order WHERE id=?",id);
+        a.require("ADMIN","BUYER","WAREHOUSE","FINANCE");writes.one("SELECT id FROM purchase_order WHERE id=?",id);
         var events=writes.db.queryForList("SELECT e.*,u.display_name AS actor_name,w.name AS warehouse_name FROM fulfillment_event e JOIN app_user u ON u.id=e.actor_id JOIN warehouse w ON w.id=e.warehouse_id WHERE e.order_id=? ORDER BY e.created_at DESC,e.id",id);
         for(var e:events)e.put("lines",writes.db.queryForList("SELECT m.quantity,m.balance,l.product_name,l.unit FROM stock_movement m JOIN order_line l ON l.id=m.order_line_id WHERE m.event_id=? ORDER BY l.product_id",e.get("id")));
         return events;

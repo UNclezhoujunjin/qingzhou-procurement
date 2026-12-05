@@ -23,7 +23,7 @@ class LifecycleController {
         row.put("approval_steps",new EnterpriseProcurement(writes.db).steps(id));
         return lines.request(row);
     }
-    @GetMapping("/orders/{id}") Map<String,Object> order(Authentication auth,@PathVariable String id){var a=accounts.current(auth);a.require("ADMIN","BUYER","WAREHOUSE");return lines.order(writes.one(ProcurementService.ORDER_SELECT+" WHERE o.id=?",id));}
+    @GetMapping("/orders/{id}") Map<String,Object> order(Authentication auth,@PathVariable String id){var a=accounts.current(auth);a.require("ADMIN","BUYER","WAREHOUSE","FINANCE");return lines.order(writes.one(ProcurementService.ORDER_SELECT+" WHERE o.id=?",id));}
     @GetMapping("/requests/{id}/orders") List<Map<String,Object>> relatedOrders(Authentication auth,@PathVariable String id){
         request(auth,id);
         var orders=writes.db.queryForList("""

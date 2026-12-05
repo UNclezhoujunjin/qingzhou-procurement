@@ -47,7 +47,7 @@ class BrowseController {
             if(!status.equals("ALL")){filter+=" AND (CASE WHEN r.lifecycle_state=\'ACTIVE\' THEN r.status ELSE r.lifecycle_state END)=?";params.add(status);}
             if(!q.isBlank()){filter+=" AND (LOWER(r.number) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.department) LIKE ? ESCAPE '!' OR LOWER(r.reason) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM request_line l WHERE l.request_id=r.id AND (LOWER(l.product_name) LIKE ? ESCAPE '!' OR LOWER(l.sku) LIKE ? ESCAPE '!')))";for(int i=0;i<6;i++)params.add(pattern(q));}
         }else if(kind.equals("orders")){
-            a.require("ADMIN","BUYER","WAREHOUSE");select=ProcurementService.ORDER_SELECT.substring(0,ProcurementService.ORDER_SELECT.indexOf("FROM purchase_order"));
+            a.require("ADMIN","BUYER","WAREHOUSE","FINANCE");select=ProcurementService.ORDER_SELECT.substring(0,ProcurementService.ORDER_SELECT.indexOf("FROM purchase_order"));
             from=" FROM purchase_order o JOIN purchase_request r ON r.id=o.request_id JOIN product p ON p.id=r.product_id JOIN supplier s ON s.id=o.supplier_id JOIN app_user u ON u.id=o.buyer_id";
             if(!status.equals("ALL")){filter+=" AND (CASE WHEN o.lifecycle_state=\'ACTIVE\' THEN o.fulfillment_status ELSE o.lifecycle_state END)=?";params.add(status);}
             if(!q.isBlank()){filter+=" AND (LOWER(o.number) LIKE ? ESCAPE '!' OR LOWER(s.name) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM order_line l WHERE l.order_id=o.id AND (LOWER(l.product_name) LIKE ? ESCAPE '!' OR LOWER(l.sku) LIKE ? ESCAPE '!')))";for(int i=0;i<5;i++)params.add(pattern(q));}
